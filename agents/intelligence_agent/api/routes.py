@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import csv
 from datetime import datetime
 import hmac
+import io
 from typing import Any
 
 from fastapi import (
@@ -17,6 +19,7 @@ from fastapi import (
     Request,
     Response,
 )
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from agents.intelligence_agent.agent import (
@@ -36,6 +39,7 @@ from agents.intelligence_agent.database import (
 from agents.intelligence_agent.pipeline import IngestionPipeline
 from agents.intelligence_agent.scheduler import CollectionScheduler
 from ui.router import mount_ui
+from shared.time_utils import to_ist
 from shared.schemas.intelligence import (
     CVECorrelationView,
     CollectionRunSummary,
@@ -126,6 +130,138 @@ def list_records(
     )
     items, total = repo.query_records(filters)
     return RecordsPageResponse(total=total, limit=limit, offset=offset, items=items)
+
+
+def _safe_csv_cell(value: Any) -> str:
+    """Serialize a CSV field while neutralizing spreadsheet formula injection."""
+    if value is None:
+        return ""
+    text = str(value)
+    if text.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + text
+    return text
+
+
+def _format_ist_csv(dt: datetime | None) -> str:
+    ist = to_ist(dt)
+    if ist is None:
+        return ""
+    return ist.strftime("%Y-%m-%d %H:%M:%S IST")
+
+
+_CSV_HEADERS = [
+    "record_id",
+    "cve_id",
+    "source_name",
+    "intelligence_type",
+    "verification_status",
+    "confidence",
+    "title",
+    "cvss_v3_score",
+    "cvss_severity",
+    "epss_score",
+    "epss_percentile",
+    "is_kev",
+    "kev_ransomware_use",
+    "cwe_ids",
+    "vendors",
+    "products",
+    "threat_actors",
+    "malware_families",
+    "corroborating_sources",
+    "published_at_ist",
+    "collected_at_ist",
+    "source_url",
+    "description",
+]
+
+
+def _record_to_csv_row(rec: NormalizedIntelligenceRecord) -> list[str]:
+    vm = rec.vulnerability_metrics
+    cve_id = vm.cve_id if vm and vm.cve_id else next(
+        (e.normalized_value for e in rec.entities if e.entity_type.value == "cve"), ""
+    )
+    vendors = sorted({e.vendor or e.normalized_value for e in rec.entities if e.entity_type.value == "vendor"} | {e.vendor for e in rec.entities if e.vendor})
+    products = sorted({f"{e.vendor}:{e.product}" if e.vendor and e.product else (e.product or e.normalized_value) for e in rec.entities if e.entity_type.value == "product"})
+    actors = sorted({e.value for e in rec.entities if e.entity_type.value == "threat_actor"})
+    malware = sorted({e.value for e in rec.entities if e.entity_type.value == "malware"})
+    cwes = sorted(set((vm.cwe_ids if vm else []) + [e.normalized_value for e in rec.entities if e.entity_type.value == "cwe"]))
+
+    raw_row = [
+        rec.record_id,
+        cve_id,
+        rec.source_name,
+        rec.intelligence_type.value,
+        rec.verification_status.value,
+        f"{rec.confidence:.2f}",
+        rec.title,
+        vm.cvss_v3_score if vm and vm.cvss_v3_score is not None else "",
+        vm.cvss_severity if vm and vm.cvss_severity else "",
+        vm.epss_score if vm and vm.epss_score is not None else "",
+        vm.epss_percentile if vm and vm.epss_percentile is not None else "",
+        vm.is_kev if vm else "",
+        vm.kev_ransomware_use if vm and vm.kev_ransomware_use else "",
+        "; ".join(cwes),
+        "; ".join(vendors),
+        "; ".join(products),
+        "; ".join(actors),
+        "; ".join(malware),
+        "; ".join(rec.corroborating_sources),
+        _format_ist_csv(rec.provenance.published_at),
+        _format_ist_csv(rec.provenance.collected_at),
+        rec.source_url,
+        rec.description,
+    ]
+    return [_safe_csv_cell(v) for v in raw_row]
+
+
+@router.get("/records/export.csv")
+def export_records_csv(
+    request: Request,
+    intelligence_type: IntelligenceType | None = None,
+    source_name: str | None = None,
+    cve_id: str | None = None,
+    verification_status: VerificationStatus | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    search: str | None = None,
+    max_rows: int = Query(default=25000, ge=1, le=50000),
+) -> StreamingResponse:
+    """Download matching vulnerability & threat intelligence records as a CSV spreadsheet."""
+    filters = IntelligenceQueryFilters(
+        intelligence_type=intelligence_type,
+        source_name=source_name,
+        cve_id=cve_id,
+        verification_status=verification_status,
+        since=since,
+        until=until,
+        search=search,
+    )
+
+    def _csv_stream():
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(_CSV_HEADERS)
+        yield "\ufeff" + buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+
+        with request.app.state.session_factory() as session:
+            repo = IntelligenceRepository(session)
+            records = repo.iter_records_for_export(filters, max_rows=max_rows)
+            for rec in records:
+                writer.writerow(_record_to_csv_row(rec))
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate(0)
+
+    return StreamingResponse(
+        _csv_stream(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="agent1_vulnerabilities_ist.csv"'
+        },
+    )
 
 
 @router.get("/records/{record_id}", response_model=NormalizedIntelligenceRecord)

@@ -534,6 +534,43 @@ function setupEvents() {
   document.getElementById("reload-investigations-btn").addEventListener("click", loadInvestigations);
   document.getElementById("rec-search-btn").addEventListener("click", loadRecords);
 
+  document.getElementById("rec-export-csv-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("rec-export-csv-btn");
+    const params = new URLSearchParams();
+    const search = document.getElementById("rec-search").value.trim();
+    const source = document.getElementById("rec-source").value;
+    const status = document.getElementById("rec-status").value;
+    if (search) params.set("search", search);
+    if (source) params.set("source_name", source);
+    if (status) params.set("verification_status", status);
+
+    const qs = params.toString();
+    const url = `/api/v1/intelligence/records/export.csv${qs ? `?${qs}` : ""}`;
+    const originalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Exporting CSV...";
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = source ? `agent1_${source}_ist.csv` : "agent1_vulnerabilities_ist.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      alert(`CSV export failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    }
+  });
+
   document.getElementById("cve-lookup-btn").addEventListener("click", async () => {
     const cve = document.getElementById("cve-lookup-input").value.trim().toUpperCase();
     const box = document.getElementById("cve-lookup-result");

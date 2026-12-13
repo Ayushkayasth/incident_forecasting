@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import io
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -257,3 +260,29 @@ async def test_chunked_batch_ingestion_over_100_items(tmp_path) -> None:
     finally:
         await client.aclose()
         engine.dispose()
+
+
+def test_csv_export_endpoint_and_dashboard_button() -> None:
+    app, _ = _build_test_app()
+    with TestClient(app) as client:
+        assert client.post("/api/v1/intelligence/collect/cisa_kev").status_code == 200
+        assert client.post("/api/v1/intelligence/collect/nist_nvd").status_code == 200
+
+        dash = client.get("/dashboard")
+        assert dash.status_code == 200
+        assert "rec-export-csv-btn" in dash.text
+
+        resp_all = client.get("/api/v1/intelligence/records/export.csv")
+        assert resp_all.status_code == 200
+        assert "text/csv" in resp_all.headers["content-type"]
+        rows_all = list(csv.DictReader(io.StringIO(resp_all.text.lstrip("\ufeff"))))
+        assert len(rows_all) == 2
+        assert rows_all[0]["collected_at_ist"].endswith("IST")
+
+        resp_kev = client.get("/api/v1/intelligence/records/export.csv?source_name=cisa_kev")
+        assert resp_kev.status_code == 200
+        rows_kev = list(csv.DictReader(io.StringIO(resp_kev.text.lstrip("\ufeff"))))
+        assert len(rows_kev) == 1
+        assert rows_kev[0]["source_name"] == "cisa_kev"
+        assert rows_kev[0]["cve_id"] == "CVE-2024-1234"
+        assert rows_kev[0]["is_kev"] == "True"

@@ -674,13 +674,9 @@ class IntelligenceRepository:
             for row in rows
         ]
 
-    def query_records(
-        self, filters: IntelligenceQueryFilters
-    ) -> tuple[list[NormalizedIntelligenceRecord], int]:
-        stmt = select(IntelligenceRecordORM)
-        count_stmt = select(func.count(IntelligenceRecordORM.record_id))
-
-        conditions = []
+    @staticmethod
+    def _build_record_conditions(filters: IntelligenceQueryFilters) -> list[Any]:
+        conditions: list[Any] = []
         if filters.intelligence_type:
             conditions.append(
                 IntelligenceRecordORM.intelligence_type == filters.intelligence_type.value
@@ -716,7 +712,15 @@ class IntelligenceRepository:
                     IntelligenceRecordORM.cve_id.ilike(pattern),
                 )
             )
+        return conditions
 
+    def query_records(
+        self, filters: IntelligenceQueryFilters
+    ) -> tuple[list[NormalizedIntelligenceRecord], int]:
+        stmt = select(IntelligenceRecordORM)
+        count_stmt = select(func.count(IntelligenceRecordORM.record_id))
+
+        conditions = self._build_record_conditions(filters)
         if conditions:
             stmt = stmt.where(*conditions)
             count_stmt = count_stmt.where(*conditions)
@@ -731,6 +735,36 @@ class IntelligenceRepository:
             .limit(filters.limit)
         ).all()
         return [self._orm_to_schema(row) for row in rows], total
+
+    def iter_records_for_export(
+        self,
+        filters: IntelligenceQueryFilters,
+        *,
+        max_rows: int = 25000,
+        chunk_size: int = 500,
+    ):
+        """Yield matching records in chunks beyond the API pagination cap for CSV export."""
+        conditions = self._build_record_conditions(filters)
+        base_stmt = select(IntelligenceRecordORM)
+        if conditions:
+            base_stmt = base_stmt.where(*conditions)
+        base_stmt = base_stmt.order_by(
+            IntelligenceRecordORM.published_at.desc().nullslast(),
+            IntelligenceRecordORM.collected_at.desc(),
+            IntelligenceRecordORM.record_id.asc(),
+        )
+
+        offset = 0
+        while offset < max_rows:
+            batch_limit = min(chunk_size, max_rows - offset)
+            rows = self.session.scalars(base_stmt.offset(offset).limit(batch_limit)).all()
+            if not rows:
+                break
+            for row in rows:
+                yield self._orm_to_schema(row)
+            if len(rows) < batch_limit:
+                break
+            offset += len(rows)
 
     def get_cve_correlation(self, cve_id: str) -> CVECorrelationView | None:
         normalized_cve = cve_id.strip().upper()
