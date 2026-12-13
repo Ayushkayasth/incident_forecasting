@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: proactive-cyber-agent1
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn agents.intelligence_agent.api.routes:create_app --factory --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: INTELLIGENCE_ENABLE_SCHEDULER
+        value: "false"
+      - key: INTELLIGENCE_DATABASE_URL
+        sync: false
+      - key: INTELLIGENCE_API_AUTH_TOKEN
+        generateValue: true
+      - key: INTELLIGENCE_LLM_API_KEY
+        sync: false
+      - key: INTELLIGENCE_LLM_MODEL
+        value: qwen/qwen3.5-9b
+      - key: INTELLIGENCE_OTX_API_KEY
+        sync: false
+      - key: INTELLIGENCE_NVD_API_KEY
+        sync: false
+      - key: INTELLIGENCE_RSS_FEEDS
+        value: '["https://www.cisa.gov/cybersecurity-advisories/all.xml","https://feeds.feedburner.com/TheHackersNews","https://www.bleepingcomputer.com/feed/"]'
+      - key: INTELLIGENCE_RSS_ENABLE_LLM_EXTRACTION
+        value: "false"
+      - key: INTELLIGENCE_AUTO_INVESTIGATE_MAX_PER_DAY
+        value: "3"
+      - key: INTELLIGENCE_AUTO_INVESTIGATE_MAX_TOKENS_PER_DAY
+        value: "40000"

@@ -1,0 +1,27 @@
+name: Agent 1 24/7 Cloud Collection Cron
+
+on:
+  schedule:
+    # Triggers collection + budget-capped auto-investigation every 30 minutes
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  trigger-agent1:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake Render service and trigger Agent 1 cron tick
+        env:
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+          API_AUTH_TOKEN: ${{ secrets.INTELLIGENCE_API_AUTH_TOKEN }}
+        run: |
+          if [ -z "$RENDER_APP_URL" ] || [ -z "$API_AUTH_TOKEN" ]; then
+            echo "Missing RENDER_APP_URL or INTELLIGENCE_API_AUTH_TOKEN repository secret."
+            exit 1
+          fi
+          BASE_URL="${RENDER_APP_URL%/}"
+          curl -sS -f --max-time 90 \
+            -X POST "${BASE_URL}/api/v1/intelligence/cron/tick?background=true" \
+            -H "Authorization: Bearer ${API_AUTH_TOKEN}" \
+            -H "Content-Type: application/json"
+          echo ""

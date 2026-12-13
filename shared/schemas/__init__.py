@@ -1,0 +1,33 @@
+from shared.schemas.intelligence import (
+    CVECorrelationView,
+    CollectionRunStatus,
+    CollectionRunSummary,
+    EntityType,
+    EvidenceRef,
+    ExtractedEntity,
+    IntelligenceQueryFilters,
+    IntelligenceType,
+    NormalizedIntelligenceRecord,
+    Provenance,
+    RawCollectedItem,
+    SourceTrustTier,
+    VerificationStatus,
+    VulnerabilityMetrics,
+)
+
+__all__ = [
+    "CVECorrelationView",
+    "CollectionRunStatus",
+    "CollectionRunSummary",
+    "EntityType",
+    "EvidenceRef",
+    "ExtractedEntity",
+    "IntelligenceQueryFilters",
+    "IntelligenceType",
+    "NormalizedIntelligenceRecord",
+    "Provenance",
+    "RawCollectedItem",
+    "SourceTrustTier",
+    "VerificationStatus",
+    "VulnerabilityMetrics",
+]

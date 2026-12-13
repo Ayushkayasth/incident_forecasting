@@ -1,0 +1,24 @@
+# Core web & validation
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.10.0
+pydantic-settings>=2.6.0
+
+# HTTP & RSS collection
+httpx>=0.28.0
+feedparser>=6.0.11
+python-dateutil>=2.9.0
+
+# Database (SQLite out of the box + PostgreSQL ready)
+sqlalchemy>=2.0.36,<2.1.0
+alembic>=1.14.0
+# PostgreSQL drivers (psycopg[binary] for Linux/Render; pg8000 pure-Python fallback for Windows)
+psycopg[binary]>=3.2.0
+pg8000>=1.31.0
+
+# Scheduling
+apscheduler>=3.10.4,<4.0.0
+
+# Testing
+pytest>=8.3.0
+pytest-asyncio>=0.24.0

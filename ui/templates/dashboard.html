@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Proactive Cyber Multi-Agent Command Center</title>
+  <link rel="stylesheet" href="/ui/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>Proactive Cybersecurity Multi-Agent Framework</h1>
+        <p class="subtitle">Virtual System Architecture &amp; Supervisable Command Center</p>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <span id="agents-online-pill" class="pill pill-online">1 / 8 Agents Online</span>
+      <span id="llm-pill" class="pill pill-info">LLM: loading...</span>
+      <span id="budget-pill" class="pill pill-warn">Auto Budget: 0/3</span>
+      <button id="api-token-btn" class="btn btn-ghost hidden" type="button">API Token</button>
+      <a href="/docs" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">API Docs</a>
+      <button id="refresh-all-btn" class="btn btn-primary" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>Virtual Multi-Agent Topology (Agents 1–8)</h2>
+          <p class="muted">Click any agent node to inspect its role, capabilities, data flow, and live telemetry. New agents plug into <code>ui/registry.py</code>.</p>
+        </div>
+        <div class="legend">
+          <span class="dot dot-online"></span> Online
+          <span class="dot dot-planned"></span> Planned Slot
+        </div>
+      </div>
+      <div id="topology-grid" class="topology-grid"></div>
+    </section>
+
+    <section class="split-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h2 id="inspector-title">Agent Inspector</h2>
+          <span id="inspector-status" class="pill">Select an agent</span>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Agent 1 Controls &amp; Source Telemetry</h2>
+          <span id="scheduler-pill" class="pill">Scheduler</span>
+        </div>
+        <div id="stats-grid" class="stats-grid"></div>
+        <div class="collect-actions">
+          <span class="muted small-label">Focused Dynamic OSINT Search (0 LLM cost):</span>
+          <div class="filter-bar" style="margin-top:6px;margin-bottom:8px;">
+            <input id="dynamic-topic-input" type="text" placeholder="Topic filter (e.g. ransomware, Fortinet, CVE-2026-87887) — blank = priority CVEs" />
+            <label class="checkbox-label" style="padding-bottom:0;">
+              <input id="dynamic-trusted-only" type="checkbox" checked />
+              Trusted sites only
+            </label>
+          </div>
+          <span class="muted small-label">One-shot triggers:</span>
+          <div class="btn-row">
+            <button class="btn btn-sm" data-collect="dynamic_osint">Collect Dynamic OSINT ($0)</button>
+            <button class="btn btn-sm" data-collect="rss_osint">Collect RSS / Substack</button>
+            <button class="btn btn-sm" data-collect="cisa_kev">Collect KEV</button>
+            <button class="btn btn-sm" data-collect="nist_nvd">Collect NVD</button>
+            <button class="btn btn-sm" data-collect="first_epss">Collect EPSS</button>
+            <button class="btn btn-sm" data-collect="alienvault_otx">Collect OTX</button>
+            <button id="auto-investigate-btn" class="btn btn-sm btn-accent" type="button">Run 1 Auto-Investigate</button>
+          </div>
+          <div id="action-feedback" class="feedback hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="tabs">
+        <button class="tab active" data-tab="investigate-tab">Ask Agent 1 (Live Reasoning)</button>
+        <button class="tab" data-tab="supervisor-tab">Supervisor Inbox <span id="review-badge" class="badge">0</span></button>
+        <button class="tab" data-tab="records-tab">Intelligence Records &amp; CVE Lookup</button>
+      </div>
+
+      <div id="investigate-tab" class="tab-content active">
+        <form id="investigate-form" class="investigate-form">
+          <div class="form-row">
+            <label for="inv-goal">Investigation Goal / Question for Agent 1</label>
+            <textarea id="inv-goal" rows="2" required placeholder="e.g. Find recent GitHub PoCs or news about CVE-2022-27593 or active VPN exploits..."></textarea>
+          </div>
+          <div class="form-inline">
+            <div>
+              <label for="inv-cve">Optional CVE ID</label>
+              <input id="inv-cve" type="text" placeholder="CVE-2024-1234" />
+            </div>
+            <div>
+              <label for="inv-record">Optional Record ID</label>
+              <input id="inv-record" type="text" placeholder="Record UUID" />
+            </div>
+            <label class="checkbox-label">
+              <input id="inv-web" type="checkbox" checked />
+              Allow dynamic web/GitHub/Reddit/Mastodon tools
+            </label>
+            <button id="inv-submit" class="btn btn-primary" type="submit">Run Investigation</button>
+          </div>
+        </form>
+        <div id="investigate-result" class="investigation-output muted">Submit a goal above to watch Agent 1 reason across local DB and live OSINT tools.</div>
+      </div>
+
+      <div id="supervisor-tab" class="tab-content">
+        <div class="filter-bar">
+          <select id="inv-filter-status">
+            <option value="">All Investigations</option>
+            <option value="needs_review" selected>Needs Review</option>
+            <option value="completed">Completed</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+          </select>
+          <button id="reload-investigations-btn" class="btn btn-sm" type="button">Reload Inbox</button>
+        </div>
+        <div id="investigations-list" class="stack-list"></div>
+      </div>
+
+      <div id="records-tab" class="tab-content">
+        <div class="cve-box">
+          <input id="cve-lookup-input" type="text" placeholder="Correlate CVE across all sources (e.g. CVE-2022-27593)" />
+          <button id="cve-lookup-btn" class="btn btn-sm btn-primary" type="button">Correlate CVE</button>
+        </div>
+        <div id="cve-lookup-result" class="cve-result hidden"></div>
+
+        <div class="filter-bar">
+          <input id="rec-search" type="text" placeholder="Search title or description..." />
+          <select id="rec-source">
+            <option value="">All Sources</option>
+            <option value="dynamic_osint">dynamic_osint</option>
+            <option value="rss_osint">rss_osint</option>
+            <option value="cisa_kev">cisa_kev</option>
+            <option value="nist_nvd">nist_nvd</option>
+            <option value="first_epss">first_epss</option>
+            <option value="alienvault_otx">alienvault_otx</option>
+          </select>
+          <select id="rec-status">
+            <option value="">All Verification Statuses</option>
+            <option value="confirmed_exploited">confirmed_exploited</option>
+            <option value="corroborated">corroborated</option>
+            <option value="unverified">unverified</option>
+            <option value="disputed">disputed</option>
+          </select>
+          <button id="rec-search-btn" class="btn btn-sm" type="button">Search Records</button>
+        </div>
+        <div id="records-list" class="stack-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/ui/static/app.js"></script>
+</body>
+</html>
