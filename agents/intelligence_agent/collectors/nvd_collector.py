@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any
 
 import httpx
@@ -20,6 +21,8 @@ from shared.schemas.intelligence import (
     SourceTrustTier,
 )
 from shared.time_utils import now_ist
+
+logger = logging.getLogger(__name__)
 
 
 def _format_nvd_timestamp(dt: datetime) -> str:
@@ -51,7 +54,8 @@ class NVDCollector(BaseCollector):
         rate_limiter: IntervalRateLimiter | None = None,
     ) -> None:
         # NVD public limits: 5 req / 30s without key; 50 req / 30s with key.
-        default_interval = 0.7 if settings.nvd_api_key else 6.2
+        self._api_key = (settings.nvd_api_key or "").strip() or None
+        default_interval = 0.7 if self._api_key else 6.2
         super().__init__(
             settings=settings,
             client=client,
@@ -74,8 +78,8 @@ class NVDCollector(BaseCollector):
             start_dt = now - max_window
 
         headers: dict[str, str] = {}
-        if self.settings.nvd_api_key:
-            headers["apiKey"] = self.settings.nvd_api_key
+        if self._api_key:
+            headers["apiKey"] = self._api_key
 
         items: list[RawCollectedItem] = []
         start_index = 0
@@ -89,11 +93,29 @@ class NVDCollector(BaseCollector):
                 "startIndex": start_index,
                 "resultsPerPage": results_per_page,
             }
-            payload = await self._request_json(
-                self.settings.nvd_api_url,
-                params=params,
-                headers=headers or None,
-            )
+            try:
+                payload = await self._request_json(
+                    self.settings.nvd_api_url,
+                    params=params,
+                    headers=headers or None,
+                )
+            except httpx.HTTPStatusError as exc:
+                msg_hdr = str(exc.response.headers.get("message", "")).lower()
+                if headers and exc.response.status_code in (403, 404) and "apikey" in msg_hdr:
+                    logger.warning(
+                        "[nist_nvd] Configured NVD API key was rejected (%s); falling back to public rate limit.",
+                        exc.response.headers.get("message", exc.response.status_code),
+                    )
+                    headers = {}
+                    self._api_key = None
+                    self._rate_limiter = IntervalRateLimiter(6.2)
+                    payload = await self._request_json(
+                        self.settings.nvd_api_url,
+                        params=params,
+                        headers=None,
+                    )
+                else:
+                    raise
 
             vulnerabilities = payload.get("vulnerabilities", [])
             if not vulnerabilities:

@@ -165,6 +165,28 @@ async def test_nvd_collector_pagination_and_retry() -> None:
 
 
 @pytest.mark.asyncio
+async def test_nvd_collector_falls_back_when_api_key_invalid() -> None:
+    seen_headers: list[bool] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        has_key = "apiKey" in request.headers
+        seen_headers.append(has_key)
+        if has_key:
+            return httpx.Response(404, headers={"message": "Invalid apiKey."})
+        return httpx.Response(200, json={"totalResults": 0, "vulnerabilities": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        collector = NVDCollector(
+            _test_settings(nvd_api_key="unactivated-key"),
+            client=client,
+            rate_limiter=IntervalRateLimiter(0.0),
+        )
+        res = await collector.collect()
+        assert res.items == []
+        assert seen_headers == [True, False]
+
+
+@pytest.mark.asyncio
 async def test_epss_collector_batches_cves() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         cves = request.url.params.get("cve", "").split(",")
