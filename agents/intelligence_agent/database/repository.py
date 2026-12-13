@@ -6,8 +6,9 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import func, insert, or_, select, tuple_
+from sqlalchemy import func, insert, or_, select, tuple_, update
 from sqlalchemy.orm import Session, noload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from agents.intelligence_agent.database.models import (
     CollectionRunORM,
@@ -560,9 +561,11 @@ class IntelligenceRepository:
         return outcomes
 
     @staticmethod
-    def _apply_cve_corroboration(rows: list[IntelligenceRecordORM]) -> None:
+    def _compute_corroboration_updates(
+        rows: list[IntelligenceRecordORM],
+    ) -> list[tuple[IntelligenceRecordORM, list[str], str]]:
         if not rows:
-            return
+            return []
 
         distinct_sources = sorted({row.source_name for row in rows})
         has_kev = any(
@@ -571,15 +574,29 @@ class IntelligenceRepository:
             for row in rows
         )
 
+        changes: list[tuple[IntelligenceRecordORM, list[str], str]] = []
         for row in rows:
             others = [src for src in distinct_sources if src != row.source_name]
-            row.corroborating_sources = others
+            new_status = row.verification_status
             if has_kev and row.source_name == "cisa_kev":
-                row.verification_status = VerificationStatus.CONFIRMED_EXPLOITED.value
+                new_status = VerificationStatus.CONFIRMED_EXPLOITED.value
             elif has_kev and row.verification_status != VerificationStatus.CONFIRMED_EXPLOITED.value:
-                row.verification_status = VerificationStatus.CORROBORATED.value
-            elif len(distinct_sources) >= 2 and row.verification_status == VerificationStatus.UNVERIFIED.value:
-                row.verification_status = VerificationStatus.CORROBORATED.value
+                new_status = VerificationStatus.CORROBORATED.value
+            elif (
+                len(distinct_sources) >= 2
+                and row.verification_status == VerificationStatus.UNVERIFIED.value
+            ):
+                new_status = VerificationStatus.CORROBORATED.value
+
+            if list(row.corroborating_sources or []) != others or row.verification_status != new_status:
+                changes.append((row, others, new_status))
+        return changes
+
+    @classmethod
+    def _apply_cve_corroboration(cls, rows: list[IntelligenceRecordORM]) -> None:
+        for row, others, new_status in cls._compute_corroboration_updates(rows):
+            row.corroborating_sources = others
+            row.verification_status = new_status
 
     def _refresh_cve_corroboration(self, cve_id: str) -> None:
         """Update corroborating_sources and status across independent records referencing the same CVE."""
@@ -593,23 +610,47 @@ class IntelligenceRepository:
     def _refresh_cve_corroboration_bulk(
         self, cve_ids: set[str]
     ) -> dict[str, IntelligenceRecordORM]:
-        """Update corroborating_sources and status across all touched CVEs in one query."""
+        """Update corroborating_sources and status across all touched CVEs in grouped SQL UPDATEs."""
         if not cve_ids:
             return {}
-        rows = self.session.scalars(
-            select(IntelligenceRecordORM)
-            .where(IntelligenceRecordORM.cve_id.in_(list(cve_ids)))
-            .options(noload(IntelligenceRecordORM.entities))
-        ).all()
+        cve_list = list(cve_ids)
+        rows: list[IntelligenceRecordORM] = []
+        for idx in range(0, len(cve_list), 500):
+            rows.extend(
+                self.session.scalars(
+                    select(IntelligenceRecordORM)
+                    .where(IntelligenceRecordORM.cve_id.in_(cve_list[idx : idx + 500]))
+                    .options(noload(IntelligenceRecordORM.entities))
+                ).all()
+            )
         grouped: dict[str, list[IntelligenceRecordORM]] = {}
         by_id: dict[str, IntelligenceRecordORM] = {}
         for row in rows:
             by_id[row.record_id] = row
             if row.cve_id:
                 grouped.setdefault(row.cve_id, []).append(row)
+
+        buckets: dict[tuple[tuple[str, ...], str], list[IntelligenceRecordORM]] = {}
         for group_rows in grouped.values():
-            self._apply_cve_corroboration(group_rows)
-        self.session.flush()
+            for row, others, new_status in self._compute_corroboration_updates(group_rows):
+                buckets.setdefault((tuple(others), new_status), []).append(row)
+
+        for (others_tuple, new_status), target_rows in buckets.items():
+            others_list = list(others_tuple)
+            target_ids = [r.record_id for r in target_rows]
+            for idx in range(0, len(target_ids), 500):
+                self.session.execute(
+                    update(IntelligenceRecordORM)
+                    .where(IntelligenceRecordORM.record_id.in_(target_ids[idx : idx + 500]))
+                    .values(
+                        corroborating_sources=others_list,
+                        verification_status=new_status,
+                    )
+                )
+            for row in target_rows:
+                set_committed_value(row, "corroborating_sources", list(others_list))
+                set_committed_value(row, "verification_status", new_status)
+
         return by_id
 
     def get_record(self, record_id: str) -> NormalizedIntelligenceRecord | None:

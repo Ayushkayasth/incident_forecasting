@@ -1,7 +1,9 @@
 name: Agent 1 24/7 Cloud Collection Cron
 
 on:
-  # Automatic 30-minute schedule disabled per user request; manual trigger only.
+  schedule:
+    # Triggers collection + budget-capped auto-investigation every 30 minutes (off-peak :13/:43 avoids GitHub :00/:30 queue drops)
+    - cron: "13,43 * * * *"
   workflow_dispatch:
 
 jobs:
