@@ -286,3 +286,8 @@ def test_csv_export_endpoint_and_dashboard_button() -> None:
         assert rows_kev[0]["source_name"] == "cisa_kev"
         assert rows_kev[0]["cve_id"] == "CVE-2024-1234"
         assert rows_kev[0]["is_kev"] == "True"
+
+        assert client.get("/healthz").json() == {"status": "ok"}
+        render_probe = client.get("/health", headers={"User-Agent": "Render/1.0"})
+        assert render_probe.status_code == 200
+        assert render_probe.json()["status"] == "ok"

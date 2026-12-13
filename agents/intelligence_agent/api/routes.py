@@ -526,8 +526,20 @@ def create_app(
     app.state.auto_investigator = active_auto_investigator
     app.state.scheduler = scheduler
 
+    @app.get("/healthz", tags=["system"])
+    def healthz() -> dict[str, str]:
+        """Instant liveness check with zero database roundtrips for cloud probes."""
+        return {"status": "ok"}
+
     @app.get("/health", tags=["system"])
-    def health(request: Request) -> dict[str, Any]:
+    def health(request: Request, light: bool = False) -> dict[str, Any]:
+        ua = (request.headers.get("user-agent") or "").lower()
+        if light or ua.startswith("render/"):
+            return {
+                "status": "ok",
+                "agent": cfg.app_name,
+                "version": cfg.app_version,
+            }
         with request.app.state.session_factory() as session:
             repo = IntelligenceRepository(session)
             stats = repo.get_stats()

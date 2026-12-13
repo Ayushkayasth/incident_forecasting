@@ -990,9 +990,6 @@ class IntelligenceRepository:
         return None
 
     def get_stats(self) -> dict[str, Any]:
-        total_records = int(
-            self.session.scalar(select(func.count(IntelligenceRecordORM.record_id))) or 0
-        )
         total_snapshots = int(
             self.session.scalar(select(func.count(RawSnapshotORM.snapshot_id))) or 0
         )
@@ -1018,6 +1015,7 @@ class IntelligenceRepository:
                 ).group_by(IntelligenceRecordORM.verification_status)
             ).all()
         )
+        total_records = sum(int(v) for v in by_source.values())
         return {
             "total_records": total_records,
             "total_raw_snapshots": total_snapshots,
