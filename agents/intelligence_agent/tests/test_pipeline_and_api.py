@@ -201,3 +201,59 @@ def test_end_to_end_pipeline_dedup_history_and_correlation_api() -> None:
         assert history["versions"][0]["record"]["vulnerability_metrics"]["cvss_v3_score"] == 9.8
         assert history["versions"][1]["version"] == 2
         assert history["versions"][1]["record"]["vulnerability_metrics"]["cvss_v3_score"] == 9.9
+
+
+@pytest.mark.asyncio
+async def test_chunked_batch_ingestion_over_100_items(tmp_path) -> None:
+    vulns = [
+        {
+            "cveID": f"CVE-2025-{1000 + i:04d}",
+            "vendorProject": "Acme",
+            "product": f"Service{i}",
+            "vulnerabilityName": f"Acme Service{i} Vuln",
+            "dateAdded": "2026-12-01",
+            "shortDescription": f"Actively exploited issue {i}.",
+            "requiredAction": "Apply patch",
+            "dueDate": "2026-12-21",
+            "knownRansomwareCampaignUse": "Unknown",
+        }
+        for i in range(150)
+    ]
+    state = {"version": "2026.12.01"}
+
+    def kev_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "catalogVersion": state["version"],
+                "dateReleased": "2026-12-01T00:00:00Z",
+                "vulnerabilities": vulns,
+            },
+        )
+
+    db_path = tmp_path / "batch.db"
+    engine = create_db_engine(f"sqlite:///{db_path}")
+    init_db(engine)
+    session_factory = get_session_factory(engine)
+    settings = Settings(database_url=f"sqlite:///{db_path}", request_min_interval_seconds=0.0)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(kev_handler))
+    pipeline = IngestionPipeline(
+        settings=settings,
+        session_factory=session_factory,
+        collectors={"cisa_kev": KEVCollector(settings, client=client)},
+    )
+
+    try:
+        first = await pipeline.run_source("cisa_kev")
+        assert first.status == CollectionRunStatus.SUCCEEDED
+        assert first.records_created == 150
+
+        state["version"] = "2026.12.02"
+        vulns[0]["shortDescription"] = "Updated exploitation details."
+        second = await pipeline.run_source("cisa_kev", force_full=True)
+        assert second.status == CollectionRunStatus.SUCCEEDED
+        assert second.records_updated == 1
+        assert second.records_unchanged == 149
+    finally:
+        await client.aclose()
+        engine.dispose()

@@ -6,8 +6,8 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, insert, or_, select, tuple_
+from sqlalchemy.orm import Session, noload
 
 from agents.intelligence_agent.database.models import (
     CollectionRunORM,
@@ -125,50 +125,115 @@ class IntelligenceRepository:
         rows = self.session.scalars(stmt).all()
         return [self._run_to_schema(row) for row in rows]
 
-    def upsert_record(
+    def get_existing_hashes(
+        self, source_name: str, source_ids: list[str]
+    ) -> dict[str, str]:
+        """Return {source_id: content_hash} for existing records from one source."""
+        if not source_ids:
+            return {}
+        result: dict[str, str] = {}
+        chunk_size = 500
+        for idx in range(0, len(source_ids), chunk_size):
+            chunk = source_ids[idx : idx + chunk_size]
+            rows = self.session.execute(
+                select(IntelligenceRecordORM.source_id, IntelligenceRecordORM.content_hash).where(
+                    IntelligenceRecordORM.source_name == source_name,
+                    IntelligenceRecordORM.source_id.in_(chunk),
+                )
+            ).all()
+            for source_id, content_hash in rows:
+                result[source_id] = content_hash
+        return result
+
+    @staticmethod
+    def _extract_cve_id(record: NormalizedIntelligenceRecord) -> str | None:
+        cve_id = record.vulnerability_metrics.cve_id if record.vulnerability_metrics else None
+        if cve_id:
+            return cve_id
+        for ent in record.entities:
+            if ent.entity_type == EntityType.CVE:
+                return ent.normalized_value
+        return None
+
+    @staticmethod
+    def _build_entity_orms(entities: list[ExtractedEntity]) -> list[ExtractedEntityORM]:
+        seen: set[tuple[str, str]] = set()
+        built: list[ExtractedEntityORM] = []
+        for ent in entities:
+            key = (ent.entity_type.value, ent.normalized_value)
+            if key in seen:
+                continue
+            seen.add(key)
+            built.append(
+                ExtractedEntityORM(
+                    entity_type=ent.entity_type.value,
+                    value=ent.value[:512],
+                    normalized_value=ent.normalized_value[:512],
+                    vendor=ent.vendor[:256] if ent.vendor else None,
+                    product=ent.product[:256] if ent.product else None,
+                    version=ent.version[:128] if ent.version else None,
+                    confidence=ent.confidence,
+                    extractor=ent.extractor,
+                )
+            )
+        return built
+
+    @staticmethod
+    def _dedupe_entity_schemas(entities: list[ExtractedEntity]) -> list[ExtractedEntity]:
+        seen: set[tuple[str, str]] = set()
+        deduped: list[ExtractedEntity] = []
+        for ent in entities:
+            key = (ent.entity_type.value, ent.normalized_value)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(
+                ent.model_copy(
+                    update={
+                        "value": ent.value[:512],
+                        "normalized_value": ent.normalized_value[:512],
+                        "vendor": ent.vendor[:256] if ent.vendor else None,
+                        "product": ent.product[:256] if ent.product else None,
+                        "version": ent.version[:128] if ent.version else None,
+                    }
+                )
+            )
+        return deduped
+
+    def _exec_insert_chunks(
+        self, model: Any, rows: list[dict[str, Any]], chunk_size: int = 40
+    ) -> None:
+        for idx in range(0, len(rows), chunk_size):
+            self.session.execute(insert(model).values(rows[idx : idx + chunk_size]))
+
+    def _replace_entities(
+        self, orm: IntelligenceRecordORM, entities: list[ExtractedEntity]
+    ) -> None:
+        orm.entities.clear()
+        self.session.flush()
+        orm.entities = self._build_entity_orms(entities)
+
+    def _prepare_upsert_orms(
         self,
         record: NormalizedIntelligenceRecord,
-        raw_payload: dict[str, Any],
-    ) -> Literal["created", "updated", "unchanged"]:
-        """Persist a normalized record, preserving immutable raw snapshots and version history."""
-        existing = self.session.scalar(
-            select(IntelligenceRecordORM).where(
-                IntelligenceRecordORM.source_name == record.source_name,
-                IntelligenceRecordORM.source_id == record.source_id,
-            )
-        )
-
-        if existing is not None and existing.content_hash == record.provenance.content_hash:
-            return "unchanged"
-
-        snapshot_id = str(uuid4())
-        snapshot = RawSnapshotORM(
-            snapshot_id=snapshot_id,
-            source_name=record.source_name,
-            source_id=record.source_id,
-            content_hash=record.provenance.content_hash,
-            raw_payload=raw_payload,
-            collected_at=record.provenance.collected_at,
-        )
-        self.session.add(snapshot)
-        self.session.flush()
-
-        cve_id = record.vulnerability_metrics.cve_id if record.vulnerability_metrics else None
-        if not cve_id:
-            for ent in record.entities:
-                if ent.entity_type == EntityType.CVE:
-                    cve_id = ent.normalized_value
-                    break
-
+        existing: IntelligenceRecordORM | None,
+        snapshot_id: str,
+    ) -> tuple[
+        IntelligenceRecordORM,
+        list[ExtractedEntityORM],
+        str | None,
+        Literal["created", "updated"],
+    ]:
+        cve_id = self._extract_cve_id(record)
         metrics_dict = (
             record.vulnerability_metrics.model_dump(mode="json")
             if record.vulnerability_metrics
             else None
         )
         evidence_list = [ev.model_dump(mode="json") for ev in record.evidence]
+        entity_orms = self._build_entity_orms(record.entities)
 
         if existing is None:
-            version = 1
             orm = IntelligenceRecordORM(
                 record_id=record.record_id,
                 source_name=record.source_name,
@@ -191,14 +256,10 @@ class IntelligenceRepository:
                 confidence=record.confidence,
                 verification_status=record.verification_status.value,
                 corroborating_sources=record.corroborating_sources,
-                version=version,
+                version=1,
             )
-            self.session.add(orm)
-            self.session.flush()
-            self._replace_entities(orm, record.entities)
-            outcome: Literal["created", "updated", "unchanged"] = "created"
+            outcome: Literal["created", "updated"] = "created"
         else:
-            version = existing.version + 1
             existing.source_url = record.source_url
             existing.source_trust_tier = record.provenance.source_trust_tier.value
             existing.intelligence_type = record.intelligence_type.value
@@ -218,10 +279,48 @@ class IntelligenceRepository:
             existing.evidence = evidence_list
             existing.confidence = max(existing.confidence, record.confidence)
             existing.verification_status = record.verification_status.value
-            existing.version = version
-            self._replace_entities(existing, record.entities)
+            existing.version = existing.version + 1
             orm = existing
             outcome = "updated"
+
+        return orm, entity_orms, cve_id, outcome
+
+    def upsert_record(
+        self,
+        record: NormalizedIntelligenceRecord,
+        raw_payload: dict[str, Any],
+    ) -> Literal["created", "updated", "unchanged"]:
+        """Persist a normalized record, preserving immutable raw snapshots and version history."""
+        existing = self.session.scalar(
+            select(IntelligenceRecordORM).where(
+                IntelligenceRecordORM.source_name == record.source_name,
+                IntelligenceRecordORM.source_id == record.source_id,
+            )
+        )
+
+        if existing is not None and existing.content_hash == record.provenance.content_hash:
+            return "unchanged"
+
+        snapshot = RawSnapshotORM(
+            snapshot_id=str(uuid4()),
+            source_name=record.source_name,
+            source_id=record.source_id,
+            content_hash=record.provenance.content_hash,
+            raw_payload=raw_payload,
+            collected_at=record.provenance.collected_at,
+        )
+        self.session.add(snapshot)
+        self.session.flush()
+
+        orm, entity_orms, cve_id, outcome = self._prepare_upsert_orms(
+            record, existing, snapshot.snapshot_id
+        )
+
+        if existing is None:
+            orm.entities = entity_orms
+            self.session.add(orm)
+        else:
+            self._replace_entities(existing, record.entities)
 
         self.session.flush()
 
@@ -231,9 +330,9 @@ class IntelligenceRepository:
         normalized_snapshot = self._orm_to_schema(orm).model_dump(mode="json")
         version_row = RecordVersionORM(
             record_id=orm.record_id,
-            version=version,
+            version=orm.version,
             content_hash=orm.content_hash,
-            raw_snapshot_id=snapshot_id,
+            raw_snapshot_id=snapshot.snapshot_id,
             observed_at=orm.collected_at,
             normalized_payload=normalized_snapshot,
         )
@@ -241,35 +340,227 @@ class IntelligenceRepository:
         self.session.flush()
         return outcome
 
-    def _replace_entities(
-        self, orm: IntelligenceRecordORM, entities: list[ExtractedEntity]
-    ) -> None:
-        orm.entities.clear()
-        self.session.flush()
-        seen: set[tuple[str, str]] = set()
-        for ent in entities:
-            key = (ent.entity_type.value, ent.normalized_value)
-            if key in seen:
+    def upsert_records_batch(
+        self,
+        items: list[tuple[NormalizedIntelligenceRecord, dict[str, Any]]],
+    ) -> list[Literal["created", "updated", "unchanged"]]:
+        """Batch-persist normalized records in minimal database roundtrips."""
+        if not items:
+            return []
+
+        keys = list({(rec.source_name, rec.source_id) for rec, _ in items})
+        existing_rows = self.session.scalars(
+            select(IntelligenceRecordORM).where(
+                tuple_(
+                    IntelligenceRecordORM.source_name,
+                    IntelligenceRecordORM.source_id,
+                ).in_(keys)
+            )
+        ).all()
+        existing_map: dict[tuple[str, str], IntelligenceRecordORM] = {
+            (row.source_name, row.source_id): row for row in existing_rows
+        }
+
+        outcomes: list[Literal["created", "updated", "unchanged"]] = ["unchanged"] * len(items)
+        pending: list[tuple[int, NormalizedIntelligenceRecord, IntelligenceRecordORM | None, RawSnapshotORM]] = []
+
+        for idx, (record, raw_payload) in enumerate(items):
+            key = (record.source_name, record.source_id)
+            existing = existing_map.get(key)
+            if existing is not None and existing.content_hash == record.provenance.content_hash:
                 continue
-            seen.add(key)
-            orm.entities.append(
-                ExtractedEntityORM(
-                    entity_type=ent.entity_type.value,
-                    value=ent.value[:512],
-                    normalized_value=ent.normalized_value[:512],
-                    vendor=ent.vendor[:256] if ent.vendor else None,
-                    product=ent.product[:256] if ent.product else None,
-                    version=ent.version[:128] if ent.version else None,
-                    confidence=ent.confidence,
-                    extractor=ent.extractor,
+            snapshot = RawSnapshotORM(
+                snapshot_id=str(uuid4()),
+                source_name=record.source_name,
+                source_id=record.source_id,
+                content_hash=record.provenance.content_hash,
+                raw_payload=raw_payload,
+                collected_at=record.provenance.collected_at,
+            )
+            pending.append((idx, record, existing, snapshot))
+
+        if not pending:
+            return outcomes
+
+        # Insert all parent raw_snapshots first via multi-row INSERT so FKs resolve in 1 roundtrip.
+        snapshot_rows = [
+            {
+                "snapshot_id": snap.snapshot_id,
+                "source_name": snap.source_name,
+                "source_id": snap.source_id,
+                "content_hash": snap.content_hash,
+                "raw_payload": snap.raw_payload,
+                "collected_at": _as_utc(snap.collected_at) or to_utc(now_ist()),
+            }
+            for _, _, _, snap in pending
+        ]
+        self._exec_insert_chunks(RawSnapshotORM, snapshot_rows, chunk_size=100)
+
+        new_record_rows: list[dict[str, Any]] = []
+        new_entity_rows: list[dict[str, Any]] = []
+        new_meta: dict[str, tuple[NormalizedIntelligenceRecord, str, datetime, list[ExtractedEntity]]] = {}
+        updated_pending: list[tuple[IntelligenceRecordORM, list[ExtractedEntityORM], str]] = []
+        touched_cves: set[str] = set()
+        seen_new_keys: set[tuple[str, str]] = set()
+
+        for idx, record, existing, snapshot in pending:
+            key = (record.source_name, record.source_id)
+            if existing is None and key not in seen_new_keys:
+                seen_new_keys.add(key)
+                cve_id = self._extract_cve_id(record)
+                collected_utc = _as_utc(record.provenance.collected_at) or to_utc(now_ist())
+                metrics_dict = (
+                    record.vulnerability_metrics.model_dump(mode="json")
+                    if record.vulnerability_metrics
+                    else None
                 )
+                evidence_list = [ev.model_dump(mode="json") for ev in record.evidence]
+                deduped_entities = self._dedupe_entity_schemas(record.entities)
+
+                new_record_rows.append(
+                    {
+                        "record_id": record.record_id,
+                        "source_name": record.source_name,
+                        "source_url": record.source_url,
+                        "source_id": record.source_id,
+                        "source_trust_tier": record.provenance.source_trust_tier.value,
+                        "intelligence_type": record.intelligence_type.value,
+                        "cve_id": cve_id,
+                        "title": record.title[:512],
+                        "description": record.description,
+                        "published_at": _as_utc(record.provenance.published_at),
+                        "event_at": _as_utc(record.provenance.event_at),
+                        "collected_at": collected_utc,
+                        "updated_at": _as_utc(record.provenance.updated_at),
+                        "raw_snapshot_id": snapshot.snapshot_id,
+                        "content_hash": record.provenance.content_hash,
+                        "is_untrusted_text": record.provenance.is_untrusted_text,
+                        "vulnerability_metrics": metrics_dict,
+                        "evidence": evidence_list,
+                        "confidence": record.confidence,
+                        "verification_status": record.verification_status.value,
+                        "corroborating_sources": list(record.corroborating_sources),
+                        "version": 1,
+                    }
+                )
+                for ent in deduped_entities:
+                    new_entity_rows.append(
+                        {
+                            "record_id": record.record_id,
+                            "entity_type": ent.entity_type.value,
+                            "value": ent.value,
+                            "normalized_value": ent.normalized_value,
+                            "vendor": ent.vendor,
+                            "product": ent.product,
+                            "version": ent.version,
+                            "confidence": ent.confidence,
+                            "extractor": ent.extractor,
+                        }
+                    )
+                new_meta[record.record_id] = (
+                    record,
+                    snapshot.snapshot_id,
+                    collected_utc,
+                    deduped_entities,
+                )
+                if cve_id:
+                    touched_cves.add(cve_id)
+                outcomes[idx] = "created"
+            else:
+                if existing is None:
+                    existing = self.session.scalar(
+                        select(IntelligenceRecordORM).where(
+                            IntelligenceRecordORM.source_name == record.source_name,
+                            IntelligenceRecordORM.source_id == record.source_id,
+                        )
+                    )
+                orm, entity_orms, cve_id, outcome = self._prepare_upsert_orms(
+                    record, existing, snapshot.snapshot_id
+                )
+                if existing is None:
+                    orm.entities = entity_orms
+                    self.session.add(orm)
+                    updated_pending.append((orm, [], snapshot.snapshot_id))
+                else:
+                    updated_pending.append((existing, entity_orms, snapshot.snapshot_id))
+                if cve_id:
+                    touched_cves.add(cve_id)
+                outcomes[idx] = outcome
+
+        if new_record_rows:
+            self._exec_insert_chunks(IntelligenceRecordORM, new_record_rows, chunk_size=40)
+        if new_entity_rows:
+            self._exec_insert_chunks(ExtractedEntityORM, new_entity_rows, chunk_size=100)
+
+        if updated_pending:
+            for existing_orm, _, _ in updated_pending:
+                existing_orm.entities.clear()
+            self.session.flush()
+            for existing_orm, entity_orms, _ in updated_pending:
+                existing_orm.entities = entity_orms
+            self.session.flush()
+
+        corroborated_by_id: dict[str, IntelligenceRecordORM] = {}
+        if touched_cves:
+            corroborated_by_id = self._refresh_cve_corroboration_bulk(touched_cves)
+
+        version_rows: list[dict[str, Any]] = []
+        for record_id, (record, snapshot_id, collected_utc, deduped_entities) in new_meta.items():
+            corr_orm = corroborated_by_id.get(record_id)
+            verification_status = (
+                VerificationStatus(corr_orm.verification_status)
+                if corr_orm is not None
+                else record.verification_status
+            )
+            corroborating_sources = (
+                list(corr_orm.corroborating_sources or [])
+                if corr_orm is not None
+                else list(record.corroborating_sources)
+            )
+            snapshot_schema = record.model_copy(
+                update={
+                    "title": record.title[:512],
+                    "entities": deduped_entities,
+                    "provenance": record.provenance.model_copy(
+                        update={
+                            "raw_snapshot_id": snapshot_id,
+                            "collected_at": _as_ist(collected_utc) or now_ist(),
+                        }
+                    ),
+                    "verification_status": verification_status,
+                    "corroborating_sources": corroborating_sources,
+                    "version": 1,
+                }
+            )
+            version_rows.append(
+                {
+                    "record_id": record_id,
+                    "version": 1,
+                    "content_hash": record.provenance.content_hash,
+                    "raw_snapshot_id": snapshot_id,
+                    "observed_at": collected_utc,
+                    "normalized_payload": snapshot_schema.model_dump(mode="json"),
+                }
             )
 
-    def _refresh_cve_corroboration(self, cve_id: str) -> None:
-        """Update corroborating_sources and status across independent records referencing the same CVE."""
-        rows = self.session.scalars(
-            select(IntelligenceRecordORM).where(IntelligenceRecordORM.cve_id == cve_id)
-        ).all()
+        for orm, _, snapshot_id in updated_pending:
+            version_rows.append(
+                {
+                    "record_id": orm.record_id,
+                    "version": orm.version,
+                    "content_hash": orm.content_hash,
+                    "raw_snapshot_id": snapshot_id,
+                    "observed_at": _as_utc(orm.collected_at) or to_utc(now_ist()),
+                    "normalized_payload": self._orm_to_schema(orm).model_dump(mode="json"),
+                }
+            )
+
+        if version_rows:
+            self._exec_insert_chunks(RecordVersionORM, version_rows, chunk_size=100)
+        return outcomes
+
+    @staticmethod
+    def _apply_cve_corroboration(rows: list[IntelligenceRecordORM]) -> None:
         if not rows:
             return
 
@@ -289,6 +580,37 @@ class IntelligenceRepository:
                 row.verification_status = VerificationStatus.CORROBORATED.value
             elif len(distinct_sources) >= 2 and row.verification_status == VerificationStatus.UNVERIFIED.value:
                 row.verification_status = VerificationStatus.CORROBORATED.value
+
+    def _refresh_cve_corroboration(self, cve_id: str) -> None:
+        """Update corroborating_sources and status across independent records referencing the same CVE."""
+        rows = self.session.scalars(
+            select(IntelligenceRecordORM)
+            .where(IntelligenceRecordORM.cve_id == cve_id)
+            .options(noload(IntelligenceRecordORM.entities))
+        ).all()
+        self._apply_cve_corroboration(list(rows))
+
+    def _refresh_cve_corroboration_bulk(
+        self, cve_ids: set[str]
+    ) -> dict[str, IntelligenceRecordORM]:
+        """Update corroborating_sources and status across all touched CVEs in one query."""
+        if not cve_ids:
+            return {}
+        rows = self.session.scalars(
+            select(IntelligenceRecordORM)
+            .where(IntelligenceRecordORM.cve_id.in_(list(cve_ids)))
+            .options(noload(IntelligenceRecordORM.entities))
+        ).all()
+        grouped: dict[str, list[IntelligenceRecordORM]] = {}
+        by_id: dict[str, IntelligenceRecordORM] = {}
+        for row in rows:
+            by_id[row.record_id] = row
+            if row.cve_id:
+                grouped.setdefault(row.cve_id, []).append(row)
+        for group_rows in grouped.values():
+            self._apply_cve_corroboration(group_rows)
+        self.session.flush()
+        return by_id
 
     def get_record(self, record_id: str) -> NormalizedIntelligenceRecord | None:
         orm = self.session.get(IntelligenceRecordORM, record_id)
