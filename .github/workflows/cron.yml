@@ -1,9 +1,7 @@
 name: Agent 1 24/7 Cloud Collection Cron
 
 on:
-  schedule:
-    # Triggers collection + budget-capped auto-investigation every 30 minutes
-    - cron: "*/30 * * * *"
+  # Automatic 30-minute schedule disabled per user request; manual trigger only.
   workflow_dispatch:
 
 jobs:
