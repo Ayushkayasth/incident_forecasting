@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -77,18 +78,12 @@ class IngestionPipeline:
     def available_sources(self) -> list[str]:
         return list(self.collectors.keys())
 
-    async def run_source(
+    def _db_start_run(
         self,
         source_name: str,
-        *,
-        force_full: bool = False,
-        extra_context: dict[str, Any] | None = None,
-    ) -> CollectionRunSummary:
-        """Execute one collector end-to-end and persist its results."""
-        collector = self.collectors.get(source_name)
-        if collector is None:
-            raise ValueError(f"Unknown source {source_name!r}. Available: {self.available_sources()}")
-
+        force_full: bool,
+        extra_context: dict[str, Any] | None,
+    ) -> tuple[CollectionRunSummary, str | None, dict[str, Any]]:
         with self.session_factory() as session:
             repo = IntelligenceRepository(session)
             watermark_before = None if force_full else repo.get_watermark(source_name)
@@ -101,33 +96,136 @@ class IngestionPipeline:
                     limit=self.settings.dynamic_osint_max_priority_cves
                 )
             session.commit()
+            return run, watermark_before, context
+
+    def _db_finish_run(
+        self,
+        run_id: str,
+        *,
+        status: CollectionRunStatus,
+        records_fetched: int = 0,
+        records_created: int = 0,
+        records_updated: int = 0,
+        records_unchanged: int = 0,
+        records_failed: int = 0,
+        watermark_after: str | None = None,
+        error_message: str | None = None,
+        watermark_source: str | None = None,
+    ) -> CollectionRunSummary:
+        with self.session_factory() as session:
+            repo = IntelligenceRepository(session)
+            if watermark_source and watermark_after:
+                repo.set_watermark(watermark_source, watermark_after)
+            summary = repo.finish_collection_run(
+                run_id,
+                status=status,
+                records_fetched=records_fetched,
+                records_created=records_created,
+                records_updated=records_updated,
+                records_unchanged=records_unchanged,
+                records_failed=records_failed,
+                watermark_after=watermark_after,
+                error_message=error_message,
+            )
+            session.commit()
+            return summary
+
+    def _db_persist_chunk(
+        self,
+        source_name: str,
+        normalized_pairs: list[tuple[Any, dict[str, Any]]],
+    ) -> tuple[int, int, int, int]:
+        created = updated = unchanged = failed = 0
+        with self.session_factory() as session:
+            repo = IntelligenceRepository(session)
+            existing_hashes = repo.get_existing_hashes(
+                source_name,
+                [rec.source_id for rec, _ in normalized_pairs],
+            )
+            changed_pairs = []
+            for rec, raw_payload in normalized_pairs:
+                if existing_hashes.get(rec.source_id) == rec.provenance.content_hash:
+                    unchanged += 1
+                else:
+                    changed_pairs.append((rec, raw_payload))
+
+            if changed_pairs:
+                try:
+                    outcomes = repo.upsert_records_batch(changed_pairs)
+                    for outcome in outcomes:
+                        if outcome == "created":
+                            created += 1
+                        elif outcome == "updated":
+                            updated += 1
+                        else:
+                            unchanged += 1
+                except Exception as batch_exc:
+                    logger.warning(
+                        "[%s] Batch upsert failed (%s); falling back to per-item persistence",
+                        source_name,
+                        batch_exc,
+                    )
+                    session.rollback()
+                    for rec, raw_payload in changed_pairs:
+                        try:
+                            outcome = repo.upsert_record(rec, raw_payload)
+                            session.commit()
+                            if outcome == "created":
+                                created += 1
+                            elif outcome == "updated":
+                                updated += 1
+                            else:
+                                unchanged += 1
+                        except Exception as item_exc:
+                            session.rollback()
+                            failed += 1
+                            logger.exception(
+                                "[%s] Failed storing %s: %s",
+                                source_name,
+                                rec.source_id,
+                                item_exc,
+                            )
+                    return created, updated, unchanged, failed
+
+            session.commit()
+        return created, updated, unchanged, failed
+
+    async def run_source(
+        self,
+        source_name: str,
+        *,
+        force_full: bool = False,
+        extra_context: dict[str, Any] | None = None,
+    ) -> CollectionRunSummary:
+        """Execute one collector end-to-end and persist its results."""
+        collector = self.collectors.get(source_name)
+        if collector is None:
+            raise ValueError(f"Unknown source {source_name!r}. Available: {self.available_sources()}")
+
+        run, watermark_before, context = await asyncio.to_thread(
+            self._db_start_run, source_name, force_full, extra_context
+        )
 
         try:
             result = await collector.collect(watermark=watermark_before, context=context)
         except Exception as exc:
             logger.exception("[%s] Collector failed: %s", source_name, exc)
-            with self.session_factory() as session:
-                repo = IntelligenceRepository(session)
-                summary = repo.finish_collection_run(
-                    run.run_id,
-                    status=CollectionRunStatus.FAILED,
-                    error_message=str(exc),
-                )
-                session.commit()
-                return summary
+            return await asyncio.to_thread(
+                self._db_finish_run,
+                run.run_id,
+                status=CollectionRunStatus.FAILED,
+                error_message=str(exc),
+            )
 
         if result.skipped_reason:
             logger.info("[%s] Skipped: %s", source_name, result.skipped_reason)
-            with self.session_factory() as session:
-                repo = IntelligenceRepository(session)
-                summary = repo.finish_collection_run(
-                    run.run_id,
-                    status=CollectionRunStatus.SKIPPED,
-                    watermark_after=result.next_watermark,
-                    error_message=result.skipped_reason,
-                )
-                session.commit()
-                return summary
+            return await asyncio.to_thread(
+                self._db_finish_run,
+                run.run_id,
+                status=CollectionRunStatus.SKIPPED,
+                watermark_after=result.next_watermark,
+                error_message=result.skipped_reason,
+            )
 
         deduped_items = deduplicate_batch(result.items)
         fetched = len(result.items)
@@ -165,101 +263,53 @@ class IngestionPipeline:
                 if not normalized_pairs:
                     continue
 
-                with self.session_factory() as session:
-                    repo = IntelligenceRepository(session)
-                    existing_hashes = repo.get_existing_hashes(
-                        source_name,
-                        [rec.source_id for rec, _ in normalized_pairs],
-                    )
-                    changed_pairs = []
-                    for rec, raw_payload in normalized_pairs:
-                        if existing_hashes.get(rec.source_id) == rec.provenance.content_hash:
-                            unchanged += 1
-                        else:
-                            changed_pairs.append((rec, raw_payload))
-
-                    if changed_pairs:
-                        try:
-                            outcomes = repo.upsert_records_batch(changed_pairs)
-                            for outcome in outcomes:
-                                if outcome == "created":
-                                    created += 1
-                                elif outcome == "updated":
-                                    updated += 1
-                                else:
-                                    unchanged += 1
-                        except Exception as batch_exc:
-                            logger.warning(
-                                "[%s] Batch upsert failed (%s); falling back to per-item persistence",
-                                source_name,
-                                batch_exc,
-                            )
-                            session.rollback()
-                            for rec, raw_payload in changed_pairs:
-                                try:
-                                    outcome = repo.upsert_record(rec, raw_payload)
-                                    session.commit()
-                                    if outcome == "created":
-                                        created += 1
-                                    elif outcome == "updated":
-                                        updated += 1
-                                    else:
-                                        unchanged += 1
-                                except Exception as item_exc:
-                                    session.rollback()
-                                    failed += 1
-                                    logger.exception(
-                                        "[%s] Failed storing %s: %s",
-                                        source_name,
-                                        rec.source_id,
-                                        item_exc,
-                                    )
-                            continue
-
-                    session.commit()
-
-            with self.session_factory() as session:
-                repo = IntelligenceRepository(session)
-                if result.next_watermark and (failed == 0 or created + updated + unchanged > 0):
-                    repo.set_watermark(source_name, result.next_watermark)
-
-                status = (
-                    CollectionRunStatus.PARTIAL
-                    if failed > 0 and (created + updated + unchanged > 0)
-                    else (
-                        CollectionRunStatus.FAILED
-                        if failed > 0 and created + updated + unchanged == 0
-                        else CollectionRunStatus.SUCCEEDED
-                    )
+                c_inc, u_inc, n_inc, f_inc = await asyncio.to_thread(
+                    self._db_persist_chunk, source_name, normalized_pairs
                 )
-                summary = repo.finish_collection_run(
-                    run.run_id,
-                    status=status,
-                    records_fetched=fetched,
-                    records_created=created,
-                    records_updated=updated,
-                    records_unchanged=unchanged,
-                    records_failed=failed,
-                    watermark_after=result.next_watermark,
+                created += c_inc
+                updated += u_inc
+                unchanged += n_inc
+                failed += f_inc
+
+            status = (
+                CollectionRunStatus.PARTIAL
+                if failed > 0 and (created + updated + unchanged > 0)
+                else (
+                    CollectionRunStatus.FAILED
+                    if failed > 0 and created + updated + unchanged == 0
+                    else CollectionRunStatus.SUCCEEDED
                 )
-                session.commit()
-                return summary
+            )
+            wm_source = (
+                source_name
+                if result.next_watermark and (failed == 0 or created + updated + unchanged > 0)
+                else None
+            )
+            return await asyncio.to_thread(
+                self._db_finish_run,
+                run.run_id,
+                status=status,
+                records_fetched=fetched,
+                records_created=created,
+                records_updated=updated,
+                records_unchanged=unchanged,
+                records_failed=failed,
+                watermark_after=result.next_watermark,
+                watermark_source=wm_source,
+            )
         except Exception as exc:
             logger.exception("[%s] Persistence failed: %s", source_name, exc)
-            with self.session_factory() as session:
-                repo = IntelligenceRepository(session)
-                summary = repo.finish_collection_run(
-                    run.run_id,
-                    status=CollectionRunStatus.FAILED,
-                    records_fetched=fetched,
-                    records_created=created,
-                    records_updated=updated,
-                    records_unchanged=unchanged,
-                    records_failed=failed,
-                    error_message=str(exc),
-                )
-                session.commit()
-                return summary
+            return await asyncio.to_thread(
+                self._db_finish_run,
+                run.run_id,
+                status=CollectionRunStatus.FAILED,
+                records_fetched=fetched,
+                records_created=created,
+                records_updated=updated,
+                records_unchanged=unchanged,
+                records_failed=failed,
+                error_message=str(exc),
+            )
 
     async def run_all(self, *, force_full: bool = False) -> list[CollectionRunSummary]:
         """Run all configured collectors in dependency order."""
