@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import func, insert, or_, select, tuple_, update
+from sqlalchemy import delete, func, insert, or_, select, tuple_, update
 from sqlalchemy.orm import Session, noload
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -351,12 +351,14 @@ class IntelligenceRepository:
 
         keys = list({(rec.source_name, rec.source_id) for rec, _ in items})
         existing_rows = self.session.scalars(
-            select(IntelligenceRecordORM).where(
+            select(IntelligenceRecordORM)
+            .where(
                 tuple_(
                     IntelligenceRecordORM.source_name,
                     IntelligenceRecordORM.source_id,
                 ).in_(keys)
             )
+            .options(noload(IntelligenceRecordORM.entities))
         ).all()
         existing_map: dict[tuple[str, str], IntelligenceRecordORM] = {
             (row.source_name, row.source_id): row for row in existing_rows
@@ -494,12 +496,50 @@ class IntelligenceRepository:
             self._exec_insert_chunks(ExtractedEntityORM, new_entity_rows, chunk_size=100)
 
         if updated_pending:
-            for existing_orm, _, _ in updated_pending:
-                existing_orm.entities.clear()
+            newly_added_orms = {
+                existing_orm
+                for existing_orm, _, _ in updated_pending
+                if existing_orm in self.session.new
+            }
+            existing_updated_ids = [
+                existing_orm.record_id
+                for existing_orm, _, _ in updated_pending
+                if existing_orm not in newly_added_orms
+            ]
+            if existing_updated_ids:
+                for idx in range(0, len(existing_updated_ids), 500):
+                    self.session.execute(
+                        delete(ExtractedEntityORM).where(
+                            ExtractedEntityORM.record_id.in_(
+                                existing_updated_ids[idx : idx + 500]
+                            )
+                        )
+                    )
             self.session.flush()
+
+            updated_entity_rows: list[dict[str, Any]] = []
             for existing_orm, entity_orms, _ in updated_pending:
-                existing_orm.entities = entity_orms
-            self.session.flush()
+                if existing_orm in newly_added_orms:
+                    continue
+                for ent_orm in entity_orms:
+                    updated_entity_rows.append(
+                        {
+                            "record_id": existing_orm.record_id,
+                            "entity_type": ent_orm.entity_type,
+                            "value": ent_orm.value,
+                            "normalized_value": ent_orm.normalized_value,
+                            "vendor": ent_orm.vendor,
+                            "product": ent_orm.product,
+                            "version": ent_orm.version,
+                            "confidence": ent_orm.confidence,
+                            "extractor": ent_orm.extractor,
+                        }
+                    )
+            if updated_entity_rows:
+                self._exec_insert_chunks(ExtractedEntityORM, updated_entity_rows, chunk_size=100)
+            for existing_orm, entity_orms, _ in updated_pending:
+                if existing_orm not in newly_added_orms:
+                    set_committed_value(existing_orm, "entities", entity_orms)
 
         corroborated_by_id: dict[str, IntelligenceRecordORM] = {}
         if touched_cves:
