@@ -281,26 +281,39 @@ function bindReviewButtons(container) {
       const rawConf = card.querySelector(".review-confidence")?.value.trim();
       const overrideConf = rawConf !== "" && rawConf != null ? Number(rawConf) : null;
       const overrideStatus = card.querySelector(".review-status-override")?.value || null;
-      btn.disabled = true;
+      const actionBtns = card.querySelectorAll("button[data-review]");
+      const originalText = btn.textContent;
+      actionBtns.forEach((b) => {
+        b.disabled = true;
+      });
+      btn.textContent = btn.dataset.review === "approve" ? "Approving..." : "Rejecting...";
       try {
-        await fetchJson(`/api/v1/intelligence/investigations/${encodeURIComponent(btn.dataset.id)}/review`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            decision: btn.dataset.review,
-            reviewer: "supervisor",
-            notes,
-            apply_to_record: true,
-            evidence_urls: evidenceUrls,
-            override_confidence: Number.isFinite(overrideConf) ? overrideConf : null,
-            override_verification_status: overrideStatus,
-          }),
-        });
+        const updatedReport = await fetchJson(
+          `/api/v1/intelligence/investigations/${encodeURIComponent(btn.dataset.id)}/review`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              decision: btn.dataset.review,
+              reviewer: "supervisor",
+              notes,
+              apply_to_record: true,
+              evidence_urls: evidenceUrls,
+              override_confidence: Number.isFinite(overrideConf) ? overrideConf : null,
+              override_verification_status: overrideStatus,
+            }),
+          }
+        );
+        if (container.id === "investigate-result") {
+          container.innerHTML = renderInvestigationCard(updatedReport, false);
+        }
         await Promise.all([loadInvestigations(), loadSystemAgents(), loadRecords()]);
       } catch (err) {
         alert(`Review failed: ${err.message}`);
-      } finally {
-        btn.disabled = false;
+        actionBtns.forEach((b) => {
+          b.disabled = false;
+        });
+        btn.textContent = originalText;
       }
     });
   });
