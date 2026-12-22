@@ -84,6 +84,7 @@
         <button class="tab active" data-tab="investigate-tab">Ask Agent 1 (Live Reasoning)</button>
         <button class="tab" data-tab="supervisor-tab">Supervisor Inbox <span id="review-badge" class="badge">0</span></button>
         <button class="tab" data-tab="records-tab">Intelligence Records &amp; CVE Lookup</button>
+        <button class="tab" data-tab="activity-tab">Agent 2: Threat Graph &amp; Forecasts</button>
       </div>
 
       <div id="investigate-tab" class="tab-content active">
@@ -154,6 +155,59 @@
           <button id="rec-export-csv-btn" class="btn btn-sm btn-primary" type="button">Download CSV</button>
         </div>
         <div id="records-list" class="stack-list"></div>
+      </div>
+
+      <div id="activity-tab" class="tab-content">
+        <div id="activity-stats-grid" class="stats-grid"></div>
+        <div class="filter-bar">
+          <button id="activity-run-btn" class="btn btn-sm btn-accent" type="button">Run Correlation &amp; 7d Forecast ($0)</button>
+          <button id="activity-export-csv-btn" class="btn btn-sm btn-primary" type="button">Download Forecast CSV</button>
+          <input id="activity-search" type="text" placeholder="Filter entity (e.g. microsoft, fortinet, cobalt strike)..." />
+          <select id="activity-entity-type">
+            <option value="">All Entity Types</option>
+            <option value="threat_actor">threat_actor</option>
+            <option value="malware">malware</option>
+            <option value="product">product</option>
+            <option value="vendor">vendor</option>
+            <option value="cwe">cwe</option>
+            <option value="attack_technique">attack_technique</option>
+          </select>
+          <select id="activity-trend-label">
+            <option value="">All Trends</option>
+            <option value="surge">surge</option>
+            <option value="elevated">elevated</option>
+            <option value="stable">stable</option>
+            <option value="declining">declining</option>
+          </select>
+          <button id="activity-filter-btn" class="btn btn-sm" type="button">Apply Filters</button>
+        </div>
+        <div id="activity-feedback" class="feedback hidden"></div>
+
+        <div class="cve-box">
+          <select id="graph-entity-type" style="max-width:170px;">
+            <option value="vendor">vendor</option>
+            <option value="product">product</option>
+            <option value="threat_actor">threat_actor</option>
+            <option value="malware">malware</option>
+            <option value="cwe">cwe</option>
+            <option value="cve">cve</option>
+            <option value="attack_technique">attack_technique</option>
+          </select>
+          <input id="graph-entity-name" type="text" placeholder="Explore threat graph node (e.g. microsoft, cve-2026-142748, cobalt strike)..." />
+          <button id="graph-explore-btn" class="btn btn-sm btn-primary" type="button">Explore Graph</button>
+        </div>
+        <div id="graph-explorer-box" class="graph-explorer hidden"></div>
+
+        <div class="split-grid" style="margin-top:12px;">
+          <div>
+            <h3 class="section-subtitle">7-Day External Threat Activity Forecasts</h3>
+            <div id="activity-forecasts-list" class="stack-list"></div>
+          </div>
+          <div>
+            <h3 class="section-subtitle">Campaign &amp; Pre-CVE Signal Clusters</h3>
+            <div id="activity-clusters-list" class="stack-list"></div>
+          </div>
+        </div>
       </div>
     </section>
   </main>

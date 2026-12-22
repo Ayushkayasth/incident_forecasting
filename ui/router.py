@@ -9,6 +9,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from agents.activity_forecasting_agent.database.repository import ActivityRepository
 from agents.intelligence_agent.database.repository import IntelligenceRepository
 from ui.registry import build_default_agent_registry
 
@@ -42,6 +43,7 @@ def list_system_agents(request: Request) -> dict[str, Any]:
         investigations = repo.list_investigations(limit=100)
         pending_reviews = len(investigations)
         needs_review = sum(1 for inv in investigations if inv.status.value == "needs_review")
+        activity_summary = ActivityRepository(session).get_summary()
 
     cfg = request.app.state.settings
     investigator = request.app.state.investigator
@@ -67,6 +69,9 @@ def list_system_agents(request: Request) -> dict[str, Any]:
                 "investigations_total": pending_reviews,
                 "needs_review_count": needs_review,
             }
+        elif agent.id == "activity_forecasting_agent":
+            item["status"] = "online"
+            item["metrics"] = activity_summary
         enriched.append(item)
 
     return {

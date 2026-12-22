@@ -1,3 +1,13 @@
+from shared.schemas.activity import (
+    ActivityAnalysisRunSummary,
+    GraphEdgeSummary,
+    GraphNodeSummary,
+    NodeNeighborhoodView,
+    ThreatActivityForecast,
+    ThreatClusterSummary,
+    ThreatTrendLabel,
+    UncertaintyEscalationRequest,
+)
 from shared.schemas.intelligence import (
     CVECorrelationView,
     CollectionRunStatus,
@@ -16,18 +26,26 @@ from shared.schemas.intelligence import (
 )
 
 __all__ = [
+    "ActivityAnalysisRunSummary",
     "CVECorrelationView",
     "CollectionRunStatus",
     "CollectionRunSummary",
     "EntityType",
     "EvidenceRef",
     "ExtractedEntity",
+    "GraphEdgeSummary",
+    "GraphNodeSummary",
     "IntelligenceQueryFilters",
     "IntelligenceType",
+    "NodeNeighborhoodView",
     "NormalizedIntelligenceRecord",
     "Provenance",
     "RawCollectedItem",
     "SourceTrustTier",
+    "ThreatActivityForecast",
+    "ThreatClusterSummary",
+    "ThreatTrendLabel",
+    "UncertaintyEscalationRequest",
     "VerificationStatus",
     "VulnerabilityMetrics",
 ]

@@ -6,6 +6,9 @@ requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["agents/intelligence_agent/tests"]
+testpaths = [
+    "agents/intelligence_agent/tests",
+    "agents/activity_forecasting_agent/tests",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

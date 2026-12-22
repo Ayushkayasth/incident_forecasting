@@ -22,6 +22,8 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from agents.activity_forecasting_agent.api import activity_router
+from agents.activity_forecasting_agent.engine import ThreatActivityAnalyzer
 from agents.intelligence_agent.agent import (
     AgentToolbox,
     AutoInvestigator,
@@ -79,6 +81,10 @@ def _get_investigator(request: Request) -> InvestigationAgent:
 
 def _get_auto_investigator(request: Request) -> AutoInvestigator:
     return request.app.state.auto_investigator
+
+
+def _get_activity_analyzer(request: Request) -> ThreatActivityAnalyzer:
+    return request.app.state.activity_analyzer
 
 
 def _get_repo(request: Request):
@@ -439,13 +445,16 @@ async def trigger_auto_investigate(
 async def _run_cron_cycle(
     pipeline: IngestionPipeline,
     auto_investigator: AutoInvestigator,
+    activity_analyzer: ThreatActivityAnalyzer | None = None,
 ) -> dict[str, Any]:
     summaries = await pipeline.run_all()
     auto_result = await auto_investigator.run_once()
+    activity_summary = await activity_analyzer.run() if activity_analyzer is not None else None
     return {
         "status": "completed",
         "collection_runs": [s.model_dump(mode="json") for s in summaries],
         "auto_investigate": auto_result,
+        "activity_analysis": activity_summary.model_dump(mode="json") if activity_summary else None,
     }
 
 
@@ -462,13 +471,16 @@ async def trigger_cron_tick(
     ),
     pipeline: IngestionPipeline = Depends(_get_pipeline),
     auto_investigator: AutoInvestigator = Depends(_get_auto_investigator),
+    activity_analyzer: ThreatActivityAnalyzer = Depends(_get_activity_analyzer),
 ) -> dict[str, Any]:
-    """Run all scheduled collectors plus one budget-capped auto-investigation check."""
+    """Run all scheduled collectors, budget-capped auto-investigation, and Agent 2 correlation/forecasting."""
     if background:
-        background_tasks.add_task(_run_cron_cycle, pipeline, auto_investigator)
+        background_tasks.add_task(
+            _run_cron_cycle, pipeline, auto_investigator, activity_analyzer
+        )
         response.status_code = 202
         return {"status": "accepted", "mode": "background"}
-    return await _run_cron_cycle(pipeline, auto_investigator)
+    return await _run_cron_cycle(pipeline, auto_investigator, activity_analyzer)
 
 
 def create_app(
@@ -497,6 +509,9 @@ def create_app(
         active_investigator = InvestigationAgent(cfg, session_factory, llm_client, toolbox=toolbox)
 
     active_auto_investigator = AutoInvestigator(cfg, session_factory, active_investigator)
+    active_activity_analyzer = ThreatActivityAnalyzer(
+        session_factory, investigator=active_investigator
+    )
     scheduler = CollectionScheduler(
         cfg, active_pipeline, auto_investigator=active_auto_investigator
     )
@@ -524,6 +539,7 @@ def create_app(
     app.state.pipeline = active_pipeline
     app.state.investigator = active_investigator
     app.state.auto_investigator = active_auto_investigator
+    app.state.activity_analyzer = active_activity_analyzer
     app.state.scheduler = scheduler
 
     @app.get("/healthz", tags=["system"])
@@ -566,5 +582,6 @@ def create_app(
         }
 
     app.include_router(router)
+    app.include_router(activity_router)
     mount_ui(app)
     return app

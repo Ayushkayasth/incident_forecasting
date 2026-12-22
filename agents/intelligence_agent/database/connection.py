@@ -76,4 +76,6 @@ def get_session_factory(engine: Engine) -> sessionmaker[Session]:
 
 def init_db(engine: Engine) -> None:
     """Create all tables if they do not exist."""
+    import agents.activity_forecasting_agent.database.models  # noqa: F401
+
     Base.metadata.create_all(bind=engine)
