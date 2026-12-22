@@ -633,6 +633,10 @@ function setupEvents() {
   document.getElementById("activity-filter-btn").addEventListener("click", loadActivityDashboard);
   document.getElementById("activity-entity-type").addEventListener("change", loadActivityDashboard);
   document.getElementById("activity-trend-label").addEventListener("change", loadActivityDashboard);
+  document.getElementById("activity-uncertain-only").addEventListener("change", loadActivityDashboard);
+  document.querySelectorAll('.tab[data-tab="activity-tab"]').forEach((tab) => {
+    tab.addEventListener("click", loadActivityDashboard);
+  });
 
   document.getElementById("activity-run-btn").addEventListener("click", async () => {
     const btn = document.getElementById("activity-run-btn");
@@ -801,7 +805,17 @@ async function loadGraphNode(entityType, name) {
         <span class="muted">Last seen: ${escapeHtml(formatDateLabel(view.center.last_seen_at))}</span>
       </div>
       <div class="graph-svg-wrap">${renderGraphSvg(view)}</div>
-      ${cvePills ? `<div class="btn-row" style="margin-bottom:6px;">${cvePills}</div>` : ""}
+      <div class="graph-legend">
+        <span><i class="legend-dot" style="background:#ef4444;"></i>threat_actor</span>
+        <span><i class="legend-dot" style="background:#f59e0b;"></i>malware</span>
+        <span><i class="legend-dot" style="background:#60a5fa;"></i>cve</span>
+        <span><i class="legend-dot" style="background:#34d399;"></i>product</span>
+        <span><i class="legend-dot" style="background:#22d3ee;"></i>vendor</span>
+        <span><i class="legend-dot" style="background:#a78bfa;"></i>cwe</span>
+        <span><i class="legend-dot" style="background:#f472b6;"></i>attack_technique</span>
+        <span class="muted" style="margin-left:auto;">Click any node to jump</span>
+      </div>
+      ${cvePills ? `<div class="btn-row" style="margin-top:6px;margin-bottom:6px;">${cvePills}</div>` : ""}
       ${sampleHtml}
     `;
     box.querySelectorAll("g[data-graph-type]").forEach((g) => {
@@ -817,166 +831,201 @@ async function loadGraphNode(entityType, name) {
 }
 
 async function loadActivityDashboard() {
-  const summary = await fetchJson("/api/v1/activity/summary");
-  const trends = summary.forecasts_by_trend || {};
-  document.getElementById("activity-stats-grid").innerHTML = [
-    ["Graph Nodes", summary.total_nodes ?? 0],
-    ["Graph Edges", summary.total_edges ?? 0],
-    ["Campaign Clusters", summary.total_clusters ?? 0],
-    ["Pre-CVE Clusters", summary.pre_cve_clusters ?? 0],
-    ["Surges (7d)", trends.surge ?? 0],
-    ["Elevated (7d)", trends.elevated ?? 0],
-  ]
-    .map(
-      ([label, val]) => `
-      <div class="stat-card">
-        <div class="stat-value">${val}</div>
-        <div class="stat-label">${escapeHtml(label)}</div>
-      </div>
-    `
-    )
-    .join("");
-
-  const params = new URLSearchParams({ limit: "25" });
-  const et = document.getElementById("activity-entity-type").value;
-  const tl = document.getElementById("activity-trend-label").value;
-  const q = document.getElementById("activity-search").value.trim();
-  if (et) params.set("entity_type", et);
-  if (tl) params.set("trend_label", tl);
-  if (q) params.set("search", q);
-
-  const [forecastPage, clusters, briefs] = await Promise.all([
-    fetchJson(`/api/v1/activity/forecasts?${params.toString()}`),
-    fetchJson("/api/v1/activity/clusters?limit=15"),
-    fetchJson("/api/v1/activity/briefs?limit=10"),
-  ]);
-
-  const bList = document.getElementById("activity-briefs-list");
-  if (!briefs.length) {
-    bList.innerHTML = `<div class="muted">No AI hypotheses yet — auto-generated on cron or click "Generate AI Hypothesis".</div>`;
-  } else {
-    bList.innerHTML = briefs
+  const fb = document.getElementById("activity-feedback");
+  try {
+    const summary = await fetchJson("/api/v1/activity/summary");
+    const lastRunEl = document.getElementById("activity-last-run");
+    if (lastRunEl) {
+      lastRunEl.textContent = summary.last_run
+        ? `Last run: ${formatDateLabel(summary.last_run.as_of)} (${summary.last_run.duration_seconds}s)`
+        : "No run yet";
+    }
+    const trends = summary.forecasts_by_trend || {};
+    document.getElementById("activity-stats-grid").innerHTML = [
+      ["Graph Nodes", summary.total_nodes ?? 0],
+      ["Graph Edges", summary.total_edges ?? 0],
+      ["Campaign Clusters", summary.total_clusters ?? 0],
+      ["Pre-CVE Clusters", summary.pre_cve_clusters ?? 0],
+      ["Surges (7d)", trends.surge ?? 0],
+      ["Elevated (7d)", trends.elevated ?? 0],
+    ]
       .map(
-        (b) => `
-        <div class="item-card">
-          <div class="item-header">
-            <strong>${escapeHtml(b.title)}</strong>
-            <span class="pill pill-info">${Math.round((b.confidence || 0) * 100)}% conf · ${b.tokens_used} tok</span>
-          </div>
-          <p style="margin:6px 0;">${escapeHtml(b.hypothesis)}</p>
-          <div class="muted">
-            ${b.likely_attack_pattern ? `Pattern: <code>${escapeHtml(b.likely_attack_pattern)}</code> · ` : ""}
-            Generated: <code>${escapeHtml(formatDateLabel(b.created_at))}</code>
-          </div>
-          ${b.recommended_focus ? `<div class="muted" style="margin-top:4px;">Next focus: ${escapeHtml(b.recommended_focus)}</div>` : ""}
+        ([label, val]) => `
+        <div class="stat-card">
+          <div class="stat-value">${val}</div>
+          <div class="stat-label">${escapeHtml(label)}</div>
         </div>
       `
       )
       .join("");
-  }
 
-  const fList = document.getElementById("activity-forecasts-list");
-  if (!forecastPage.items.length) {
-    fList.innerHTML = `<div class="muted">No Agent 2 forecasts yet. Click "Run Correlation &amp; 7d Forecast ($0)" above.</div>`;
-  } else {
-    fList.innerHTML = forecastPage.items
-      .map((f) => {
-        const escalateBtn = f.needs_agent1_investigation
-          ? `<button class="btn btn-sm btn-accent" data-escalate-type="${escapeHtml(f.entity_type)}" data-escalate-name="${escapeHtml(f.canonical_name)}" type="button">Ask Agent 1 to Verify</button>`
-          : "";
-        return `
+    const params = new URLSearchParams({ limit: "25" });
+    const et = document.getElementById("activity-entity-type").value;
+    const tl = document.getElementById("activity-trend-label").value;
+    const q = document.getElementById("activity-search").value.trim();
+    const uncOnly = document.getElementById("activity-uncertain-only")?.checked;
+    if (et) params.set("entity_type", et);
+    if (tl) params.set("trend_label", tl);
+    if (q) params.set("search", q);
+    if (uncOnly) params.set("needs_investigation_only", "true");
+
+    const [forecastPage, clusters, briefs] = await Promise.all([
+      fetchJson(`/api/v1/activity/forecasts?${params.toString()}`),
+      fetchJson("/api/v1/activity/clusters?limit=15"),
+      fetchJson("/api/v1/activity/briefs?limit=10"),
+    ]);
+
+    const bList = document.getElementById("activity-briefs-list");
+    if (!briefs.length) {
+      bList.innerHTML = `<div class="muted">No AI hypotheses yet — auto-generated on cron or click "Generate AI Hypothesis".</div>`;
+    } else {
+      bList.innerHTML = briefs
+        .map(
+          (b) => `
+          <div class="item-card hypothesis-card">
+            <div class="item-header">
+              <strong>${escapeHtml(b.title)}</strong>
+              <span class="pill pill-info">${Math.round((b.confidence || 0) * 100)}% conf · ${b.tokens_used} tok</span>
+            </div>
+            <p style="margin:6px 0;">${escapeHtml(b.hypothesis)}</p>
+            <div class="muted">
+              ${b.likely_attack_pattern ? `Pattern: <code>${escapeHtml(b.likely_attack_pattern)}</code> · ` : ""}
+              Generated: <code>${escapeHtml(formatDateLabel(b.created_at))}</code>
+            </div>
+            ${b.recommended_focus ? `<div class="muted" style="margin-top:4px;">Next focus: ${escapeHtml(b.recommended_focus)}</div>` : ""}
+          </div>
+        `
+        )
+        .join("");
+    }
+
+    const fList = document.getElementById("activity-forecasts-list");
+    if (!forecastPage.items.length) {
+      fList.innerHTML = `<div class="muted">No Agent 2 forecasts match this filter.</div>`;
+    } else {
+      fList.innerHTML = forecastPage.items
+        .map((f) => {
+          const pct = Math.round(f.forecast_score * 100);
+          const escalateBtn = f.needs_agent1_investigation
+            ? `<button class="btn btn-sm btn-accent" data-escalate-type="${escapeHtml(f.entity_type)}" data-escalate-name="${escapeHtml(f.canonical_name)}" type="button">Ask Agent 1 to Verify</button>`
+            : "";
+          return `
+            <div class="item-card">
+              <div class="item-header">
+                <div>
+                  <strong>${escapeHtml(f.display_name)}</strong>
+                  <span class="pill">${escapeHtml(f.entity_type)}</span>
+                </div>
+                <div>
+                  <span class="pill ${statusPillClass(f.trend_label)}">${escapeHtml(f.trend_label)} (${pct}%)</span>
+                  <span class="pill">next 7d ~${f.predicted_next_7d_count.toFixed(1)}</span>
+                </div>
+              </div>
+              <div class="score-bar"><div class="score-fill ${escapeHtml(f.trend_label)}" style="width:${pct}%;"></div></div>
+              <div class="muted">${escapeHtml(f.rationale)}</div>
+              <div class="muted" style="margin-top:4px;">
+                7d: <code>${f.count_7d}</code> · 30d: <code>${f.count_30d}</code> · Z: <code>${f.poisson_z_score.toFixed(2)}</code> · Vel: <code>${f.velocity_ratio.toFixed(2)}x</code> · Unc: <code>${Math.round(f.uncertainty * 100)}%</code>
+              </div>
+              <div class="btn-row" style="margin-top:8px;">
+                <button class="btn btn-sm" data-view-graph-type="${escapeHtml(f.entity_type)}" data-view-graph-name="${escapeHtml(f.canonical_name)}" type="button">View Graph</button>
+                ${escalateBtn}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      fList.querySelectorAll("button[data-view-graph-type]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.getElementById("graph-entity-type").value = btn.dataset.viewGraphType;
+          document.getElementById("graph-entity-name").value = btn.dataset.viewGraphName;
+          loadGraphNode(btn.dataset.viewGraphType, btn.dataset.viewGraphName);
+        });
+      });
+
+      fList.querySelectorAll("button[data-escalate-type]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          const orig = btn.textContent;
+          btn.textContent = "Asking Agent 1...";
+          try {
+            const rep = await fetchJson("/api/v1/activity/escalate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                entity_type: btn.dataset.escalateType,
+                canonical_name: btn.dataset.escalateName,
+                allow_web_fetch: true,
+              }),
+            });
+            alert(`Agent 1 investigation ${rep.status}: ${rep.summary.slice(0, 180)}`);
+            await Promise.all([loadInvestigations(), loadSystemAgents()]);
+          } catch (err) {
+            alert(`Escalation failed: ${err.message}`);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = orig;
+          }
+        });
+      });
+    }
+
+    const cList = document.getElementById("activity-clusters-list");
+    if (!clusters.length) {
+      cList.innerHTML = `<div class="muted">No multi-source threat clusters detected yet.</div>`;
+    } else {
+      cList.innerHTML = clusters
+        .map(
+          (c) => `
           <div class="item-card">
             <div class="item-header">
+              <strong>${escapeHtml(c.title)}</strong>
               <div>
-                <strong>${escapeHtml(f.display_name)}</strong>
-                <span class="pill">${escapeHtml(f.entity_type)}</span>
-              </div>
-              <div>
-                <span class="pill ${statusPillClass(f.trend_label)}">${escapeHtml(f.trend_label)} (${Math.round(f.forecast_score * 100)}%)</span>
-                <span class="pill">next 7d ~${f.predicted_next_7d_count.toFixed(1)}</span>
+                ${c.has_pre_cve_signals ? `<span class="pill pill-warn">Pre-CVE Signal</span>` : ""}
+                <span class="pill pill-info">score ${Math.round(c.cluster_score * 100)}% · ${c.record_count} rec</span>
               </div>
             </div>
-            <div class="muted">${escapeHtml(f.rationale)}</div>
-            <div class="muted" style="margin-top:4px;">
-              7d: <code>${f.count_7d}</code> · 30d: <code>${f.count_30d}</code> · Z: <code>${f.poisson_z_score.toFixed(2)}</code> · Vel: <code>${f.velocity_ratio.toFixed(2)}x</code> · Unc: <code>${Math.round(f.uncertainty * 100)}%</code>
-            </div>
-            <div class="btn-row" style="margin-top:8px;">
-              <button class="btn btn-sm" data-view-graph-type="${escapeHtml(f.entity_type)}" data-view-graph-name="${escapeHtml(f.canonical_name)}" type="button">View Graph</button>
-              ${escalateBtn}
+            <div class="muted">Sources (${c.source_count}): <code>${escapeHtml(c.sources.join(", "))}</code></div>
+            ${c.cve_ids.length ? `<div class="muted">CVEs: <code>${escapeHtml(c.cve_ids.slice(0, 6).join(", "))}</code></div>` : ""}
+            ${c.attack_techniques.length ? `<div class="muted">ATT&amp;CK: <code>${escapeHtml(c.attack_techniques.slice(0, 6).join(", "))}</code></div>` : ""}
+            <div class="btn-row" style="margin-top:6px;">
+              <button class="btn btn-sm" data-cluster-graph-type="${escapeHtml(c.primary_entity_type)}" data-cluster-graph-name="${escapeHtml(c.primary_entity)}" type="button">Explore Cluster Graph</button>
             </div>
           </div>
-        `;
-      })
-      .join("");
+        `
+        )
+        .join("");
 
-    fList.querySelectorAll("button[data-view-graph-type]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.getElementById("graph-entity-type").value = btn.dataset.viewGraphType;
-        document.getElementById("graph-entity-name").value = btn.dataset.viewGraphName;
-        loadGraphNode(btn.dataset.viewGraphType, btn.dataset.viewGraphName);
+      cList.querySelectorAll("button[data-cluster-graph-type]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.getElementById("graph-entity-type").value = btn.dataset.clusterGraphType;
+          document.getElementById("graph-entity-name").value = btn.dataset.clusterGraphName;
+          loadGraphNode(btn.dataset.clusterGraphType, btn.dataset.clusterGraphName);
+        });
       });
-    });
+    }
 
-    fList.querySelectorAll("button[data-escalate-type]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        const orig = btn.textContent;
-        btn.textContent = "Asking Agent 1...";
-        try {
-          const rep = await fetchJson("/api/v1/activity/escalate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              entity_type: btn.dataset.escalateType,
-              canonical_name: btn.dataset.escalateName,
-              allow_web_fetch: true,
-            }),
-          });
-          alert(`Agent 1 investigation ${rep.status}: ${rep.summary.slice(0, 180)}`);
-          await Promise.all([loadInvestigations(), loadSystemAgents()]);
-        } catch (err) {
-          alert(`Escalation failed: ${err.message}`);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = orig;
-        }
-      });
-    });
-  }
-
-  const cList = document.getElementById("activity-clusters-list");
-  if (!clusters.length) {
-    cList.innerHTML = `<div class="muted">No multi-source threat clusters detected yet.</div>`;
-  } else {
-    cList.innerHTML = clusters
-      .map(
-        (c) => `
-        <div class="item-card">
-          <div class="item-header">
-            <strong>${escapeHtml(c.title)}</strong>
-            <div>
-              ${c.has_pre_cve_signals ? `<span class="pill pill-warn">Pre-CVE Signal</span>` : ""}
-              <span class="pill pill-info">score ${Math.round(c.cluster_score * 100)}% · ${c.record_count} rec</span>
-            </div>
-          </div>
-          <div class="muted">Sources (${c.source_count}): <code>${escapeHtml(c.sources.join(", "))}</code></div>
-          ${c.cve_ids.length ? `<div class="muted">CVEs: <code>${escapeHtml(c.cve_ids.slice(0, 6).join(", "))}</code></div>` : ""}
-          ${c.attack_techniques.length ? `<div class="muted">ATT&amp;CK: <code>${escapeHtml(c.attack_techniques.slice(0, 6).join(", "))}</code></div>` : ""}
-          <div class="btn-row" style="margin-top:6px;">
-            <button class="btn btn-sm" data-cluster-graph-type="${escapeHtml(c.primary_entity_type)}" data-cluster-graph-name="${escapeHtml(c.primary_entity)}" type="button">Explore Cluster Graph</button>
-          </div>
-        </div>
-      `
-      )
-      .join("");
-
-    cList.querySelectorAll("button[data-cluster-graph-type]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.getElementById("graph-entity-type").value = btn.dataset.clusterGraphType;
-        document.getElementById("graph-entity-name").value = btn.dataset.clusterGraphName;
-        loadGraphNode(btn.dataset.clusterGraphType, btn.dataset.clusterGraphName);
-      });
-    });
+    // Auto-preview a graph node on first load so the SVG explorer is immediately visible
+    const graphBox = document.getElementById("graph-explorer-box");
+    if (graphBox && graphBox.classList.contains("hidden")) {
+      const preferred =
+        forecastPage.items.find((f) => ["product", "malware", "threat_actor"].includes(f.entity_type)) ||
+        forecastPage.items[0];
+      if (preferred) {
+        document.getElementById("graph-entity-type").value = preferred.entity_type;
+        document.getElementById("graph-entity-name").value = preferred.canonical_name;
+        loadGraphNode(preferred.entity_type, preferred.canonical_name);
+      } else if (clusters.length) {
+        document.getElementById("graph-entity-type").value = clusters[0].primary_entity_type;
+        document.getElementById("graph-entity-name").value = clusters[0].primary_entity;
+        loadGraphNode(clusters[0].primary_entity_type, clusters[0].primary_entity);
+      }
+    }
+  } catch (err) {
+    if (fb) {
+      fb.classList.remove("hidden");
+      fb.textContent = `Failed loading Agent 2 dashboard: ${err.message}`;
+    }
   }
 }
 

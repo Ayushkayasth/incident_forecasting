@@ -540,3 +540,42 @@ textarea { width: 100%; resize: vertical; }
   border-radius: 6px;
   margin: 8px 0;
 }
+
+.hypothesis-card {
+  border-left: 3px solid var(--accent);
+}
+
+.score-bar {
+  height: 4px;
+  background: #11151d;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 6px 0;
+}
+
+.score-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.score-fill.surge { background: #ef4444; }
+.score-fill.elevated { background: #f59e0b; }
+.score-fill.stable { background: #60a5fa; }
+.score-fill.declining { background: #64748b; }
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+}

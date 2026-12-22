@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Proactive Cyber Multi-Agent Command Center</title>
-  <link rel="stylesheet" href="/ui/static/styles.css?v=20261222" />
+  <link rel="stylesheet" href="/ui/static/styles.css?v=20261222b" />
 </head>
 <body>
   <header class="topbar">
@@ -159,11 +159,14 @@
 
       <div id="activity-tab" class="tab-content">
         <div id="activity-stats-grid" class="stats-grid"></div>
-        <div class="filter-bar">
+        <div class="btn-row" style="margin-bottom:10px;align-items:center;">
           <button id="activity-run-btn" class="btn btn-sm btn-accent" type="button">Run Correlation &amp; 7d Forecast ($0)</button>
           <button id="activity-brief-btn" class="btn btn-sm btn-primary" type="button">Generate AI Hypothesis</button>
           <button id="activity-export-csv-btn" class="btn btn-sm" type="button">Download Forecast CSV</button>
-          <input id="activity-search" type="text" placeholder="Filter entity (e.g. microsoft, fortinet, cobalt strike)..." />
+          <span id="activity-last-run" class="muted" style="margin-left:auto;font-size:0.8rem;"></span>
+        </div>
+        <div class="filter-bar">
+          <input id="activity-search" type="text" placeholder="Filter entity (e.g. mitel, fortinet, xmrig)..." />
           <select id="activity-entity-type">
             <option value="">All Entity Types</option>
             <option value="threat_actor">threat_actor</option>
@@ -180,6 +183,10 @@
             <option value="stable">stable</option>
             <option value="declining">declining</option>
           </select>
+          <label class="checkbox-label" style="padding-bottom:0;">
+            <input id="activity-uncertain-only" type="checkbox" />
+            Uncertain only
+          </label>
           <button id="activity-filter-btn" class="btn btn-sm" type="button">Apply Filters</button>
         </div>
         <div id="activity-feedback" class="feedback hidden"></div>
@@ -215,6 +222,6 @@
     </section>
   </main>
 
-  <script src="/ui/static/app.js?v=20261222"></script>
+  <script src="/ui/static/app.js?v=20261222b"></script>
 </body>
 </html>
