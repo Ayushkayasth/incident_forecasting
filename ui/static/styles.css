@@ -563,14 +563,31 @@ textarea { width: 100%; resize: vertical; }
   cursor: grabbing;
 }
 
+.graph-node circle.node-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), stroke-width 0.14s ease, filter 0.14s ease;
+}
+
 .graph-node:hover circle.node-ring,
 .graph-node.is-dragging circle.node-ring {
+  transform: scale(1.18);
   stroke-width: 3;
-  filter: drop-shadow(0 0 6px rgba(96, 165, 250, 0.55));
+  filter: drop-shadow(0 0 8px rgba(96, 165, 250, 0.65));
 }
 
 .graph-edge {
-  transition: stroke 0.12s ease, stroke-opacity 0.12s ease;
+  transition: stroke 0.14s ease, stroke-opacity 0.14s ease;
+}
+
+.graph-edge.is-active {
+  stroke-dasharray: 6 4;
+  animation: graphEdgeFlow 0.85s linear infinite;
+}
+
+@keyframes graphEdgeFlow {
+  from { stroke-dashoffset: 20; }
+  to { stroke-dashoffset: 0; }
 }
 
 .graph-controls {

@@ -734,28 +734,30 @@ function mountInteractiveGraph(wrapEl, view) {
     .filter((e) => nodeIds.has(e.source_node_id) && nodeIds.has(e.target_node_id))
     .slice(0, 24);
 
-  const initialPos = () => {
+  const initialPos = (bloom = false) => {
     const pos = { [view.center.node_id]: { x: cx, y: cy, vx: 0, vy: 0 } };
     const neighbors = allNodes.slice(1);
-    const radiusX = 295;
-    const radiusY = 128;
+    const radiusX = bloom ? 120 : 285;
+    const radiusY = bloom ? 60 : 124;
     neighbors.forEach((n, idx) => {
       const angle = (2 * Math.PI * idx) / Math.max(1, neighbors.length) - Math.PI / 2;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
       pos[n.node_id] = {
-        x: cx + radiusX * Math.cos(angle),
-        y: cy + radiusY * Math.sin(angle),
-        vx: 0,
-        vy: 0,
+        x: cx + radiusX * cos,
+        y: cy + radiusY * sin,
+        vx: bloom ? cos * 7.5 : 0,
+        vy: bloom ? sin * 4.5 : 0,
       };
     });
     return pos;
   };
 
-  let posById = initialPos();
+  let posById = initialPos(true);
   let panX = 0;
   let panY = 0;
   let zoom = 1;
-  let physicsOn = false;
+  let physicsOn = true;
   let rafId = null;
 
   const typeColor = {
@@ -802,7 +804,7 @@ function mountInteractiveGraph(wrapEl, view) {
 
   wrapEl.innerHTML = `
     <div class="graph-controls">
-      <button type="button" class="btn btn-sm" data-graph-action="physics" title="Toggle gentle force-directed simulation">Physics: Off</button>
+      <button type="button" class="btn btn-sm btn-active" data-graph-action="physics" title="Toggle elastic force-directed drag animation">Physics: On</button>
       <button type="button" class="btn btn-sm" data-graph-action="zoom-in" title="Zoom in">+</button>
       <button type="button" class="btn btn-sm" data-graph-action="zoom-out" title="Zoom out">-</button>
       <button type="button" class="btn btn-sm" data-graph-action="reset" title="Reset node positions and zoom">Reset</button>
@@ -859,9 +861,10 @@ function mountInteractiveGraph(wrapEl, view) {
 
   function highlightConnected(activeId) {
     edgeEls.forEach((edge) => {
-      const isConnected = activeId && (edge.source === activeId || edge.target === activeId);
+      const isConnected = Boolean(activeId && (edge.source === activeId || edge.target === activeId));
       edge.line.setAttribute("stroke", isConnected ? "#60a5fa" : "#3b4659");
-      edge.line.setAttribute("stroke-width", isConnected ? "2.1" : "1.5");
+      edge.line.setAttribute("stroke-width", isConnected ? "2.2" : "1.5");
+      edge.line.classList.toggle("is-active", isConnected);
       edge.label.setAttribute("fill", isConnected ? "#e2e8f0" : "#94a3b8");
     });
   }
@@ -902,10 +905,12 @@ function mountInteractiveGraph(wrapEl, view) {
       const pt = clientToSvgPoint(svgEl, viewportEl, e.clientX, e.clientY);
       const p = posById[nodeId];
       if (p) {
-        p.x = pt.x + dragState.offsetX;
-        p.y = pt.y + dragState.offsetY;
-        p.vx = 0;
-        p.vy = 0;
+        const nextX = pt.x + dragState.offsetX;
+        const nextY = pt.y + dragState.offsetY;
+        p.vx = (nextX - p.x) * 0.55;
+        p.vy = (nextY - p.y) * 0.55;
+        p.x = nextX;
+        p.y = nextY;
         syncPositions();
       }
     });
@@ -1000,8 +1005,8 @@ function mountInteractiveGraph(wrapEl, view) {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy) || 0.1;
-        if (dist < 110) {
-          const repulse = ((110 - dist) / 110) * 1.15;
+        if (dist < 118) {
+          const repulse = ((118 - dist) / 118) * 1.45;
           const fx = (dx / dist) * repulse;
           const fy = (dy / dist) * repulse;
           if (ids[i] !== draggingId) {
@@ -1023,8 +1028,8 @@ function mountInteractiveGraph(wrapEl, view) {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.hypot(dx, dy) || 0.1;
-      const targetLen = 145;
-      const pull = (dist - targetLen) * 0.014;
+      const targetLen = 142;
+      const pull = (dist - targetLen) * 0.022;
       const fx = (dx / dist) * pull;
       const fy = (dy / dist) * pull;
       if (edge.source !== draggingId) {
@@ -1040,11 +1045,11 @@ function mountInteractiveGraph(wrapEl, view) {
     ids.forEach((id, idx) => {
       if (id === draggingId) return;
       const p = posById[id];
-      const anchorForce = idx === 0 ? 0.035 : 0.004;
-      p.vx = (p.vx + (cx - p.x) * anchorForce) * 0.82;
-      p.vy = (p.vy + (cy - p.y) * anchorForce) * 0.82;
-      p.x += Math.max(-8, Math.min(8, p.vx));
-      p.y += Math.max(-8, Math.min(8, p.vy));
+      const anchorForce = idx === 0 ? 0.04 : 0.005;
+      p.vx = (p.vx + (cx - p.x) * anchorForce) * 0.84;
+      p.vy = (p.vy + (cy - p.y) * anchorForce) * 0.84;
+      p.x += Math.max(-10, Math.min(10, p.vx));
+      p.y += Math.max(-10, Math.min(10, p.vy));
     });
 
     syncPositions();
@@ -1058,7 +1063,7 @@ function mountInteractiveGraph(wrapEl, view) {
       if (action === "zoom-in") zoomAroundCenter(1.2);
       else if (action === "zoom-out") zoomAroundCenter(0.83);
       else if (action === "reset") {
-        posById = initialPos();
+        posById = initialPos(physicsOn);
         panX = 0;
         panY = 0;
         zoom = 1;
@@ -1074,6 +1079,10 @@ function mountInteractiveGraph(wrapEl, view) {
       }
     });
   });
+
+  if (physicsOn) {
+    rafId = window.requestAnimationFrame(stepPhysics);
+  }
 }
 
 async function loadGraphNode(entityType, name) {
