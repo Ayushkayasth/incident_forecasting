@@ -1,6 +1,7 @@
 from agents.activity_forecasting_agent.database.models import (
     ActivityAnalysisRunORM,
     ThreatActivityForecastORM,
+    ThreatCampaignBriefORM,
     ThreatClusterORM,
     ThreatGraphEdgeORM,
     ThreatGraphNodeORM,
@@ -11,6 +12,7 @@ __all__ = [
     "ActivityAnalysisRunORM",
     "ActivityRepository",
     "ThreatActivityForecastORM",
+    "ThreatCampaignBriefORM",
     "ThreatClusterORM",
     "ThreatGraphEdgeORM",
     "ThreatGraphNodeORM",

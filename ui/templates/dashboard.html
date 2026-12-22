@@ -161,7 +161,8 @@
         <div id="activity-stats-grid" class="stats-grid"></div>
         <div class="filter-bar">
           <button id="activity-run-btn" class="btn btn-sm btn-accent" type="button">Run Correlation &amp; 7d Forecast ($0)</button>
-          <button id="activity-export-csv-btn" class="btn btn-sm btn-primary" type="button">Download Forecast CSV</button>
+          <button id="activity-brief-btn" class="btn btn-sm btn-primary" type="button">Generate AI Hypothesis</button>
+          <button id="activity-export-csv-btn" class="btn btn-sm" type="button">Download Forecast CSV</button>
           <input id="activity-search" type="text" placeholder="Filter entity (e.g. microsoft, fortinet, cobalt strike)..." />
           <select id="activity-entity-type">
             <option value="">All Entity Types</option>
@@ -204,6 +205,8 @@
             <div id="activity-forecasts-list" class="stack-list"></div>
           </div>
           <div>
+            <h3 class="section-subtitle">AI Threat Campaign Hypotheses</h3>
+            <div id="activity-briefs-list" class="stack-list" style="margin-bottom:12px;"></div>
             <h3 class="section-subtitle">Campaign &amp; Pre-CVE Signal Clusters</h3>
             <div id="activity-clusters-list" class="stack-list"></div>
           </div>

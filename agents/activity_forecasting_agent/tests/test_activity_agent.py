@@ -5,11 +5,14 @@ from __future__ import annotations
 import csv
 from datetime import timedelta
 import io
+import json
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
 
 from agents.activity_forecasting_agent.engine.canonicalizer import canonicalize_entity
+from agents.intelligence_agent.agent import AgentToolbox, InvestigationAgent, OpenAICompatibleLLMClient
 from agents.intelligence_agent.api import create_app
 from agents.intelligence_agent.config.settings import Settings
 from agents.intelligence_agent.database import (
@@ -209,3 +212,131 @@ def test_agent2_correlation_surge_forecasting_and_lookahead_guard() -> None:
         dash = client.get("/dashboard")
         assert dash.status_code == 200
         assert "activity-tab" in dash.text
+
+
+def test_agent2_autonomous_campaign_brief_caching_and_auto_escalation() -> None:
+    llm_calls = {"briefs": 0, "inv": 0}
+
+    def llm_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        sys_msg = body["messages"][0]["content"]
+        if "synthes" in sys_msg.lower() or "campaign hypothesis" in sys_msg.lower():
+            llm_calls["briefs"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "model": "qwen/qwen3.5-9b",
+                    "usage": {"total_tokens": 320},
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "hypothesis": "Unverified ransomware surge targeting AcmeVPN needs authoritative KEV/vendor confirmation.",
+                                        "likely_attack_pattern": "VPN Edge Exploitation",
+                                        "alias_candidates": ["AcmeGate"],
+                                        "recommended_focus": "Verify CVE-2026-88888 advisory status.",
+                                        "confidence": 0.78,
+                                    }
+                                )
+                            }
+                        }
+                    ],
+                },
+            )
+        llm_calls["inv"] += 1
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen/qwen3.5-9b",
+                "usage": {"total_tokens": 250},
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "summary": "Verified AcmeVPN chatter in OTX and news; awaiting vendor patch.",
+                                    "findings": ["Confirmed spike across 2 OSINT posts."],
+                                    "recommended_verification_status": "corroborated",
+                                    "recommended_confidence": 0.75,
+                                    "extracted_entities": [],
+                                    "evidence_urls": [],
+                                    "requires_human_approval": True,
+                                }
+                            )
+                        }
+                    }
+                ],
+            },
+        )
+
+    settings = Settings(
+        database_url="sqlite:///:memory:",
+        enable_scheduler=False,
+        llm_api_key="test-key",
+        llm_min_interval_seconds=0.0,
+        auto_investigate_max_per_day=3,
+    )
+    engine = create_db_engine(settings.database_url)
+    init_db(engine)
+    session_factory = get_session_factory(engine)
+
+    now = now_ist()
+    with session_factory() as db:
+        repo = IntelligenceRepository(db)
+        for idx in range(4):
+            rec = _make_record(
+                source_name="dynamic_osint",
+                source_id=f"unc-{idx}",
+                title=f"Zero-day chatter around AcmeVPN appliance #{idx}",
+                published_at=now - timedelta(hours=idx * 4 + 1),
+                entities=[
+                    ExtractedEntity(entity_type=EntityType.PRODUCT, value="AcmeVPN", normalized_value="acmevpn", vendor="acme", product="acmevpn"),
+                    ExtractedEntity(entity_type=EntityType.MALWARE, value="GhostLoader", normalized_value="ghostloader"),
+                ],
+                trust_tier=SourceTrustTier.OSINT_UNVERIFIED,
+                verif=VerificationStatus.UNVERIFIED,
+            )
+            repo.upsert_record(rec, {"id": f"unc-{idx}"})
+        db.commit()
+
+    llm_client = OpenAICompatibleLLMClient(
+        settings, client=httpx.AsyncClient(transport=httpx.MockTransport(llm_handler))
+    )
+    pipeline = IngestionPipeline(settings, session_factory, collectors={})
+    investigator = InvestigationAgent(
+        settings, session_factory, llm_client, toolbox=AgentToolbox(settings, session_factory, pipeline=pipeline)
+    )
+    app = create_app(settings=settings, pipeline=pipeline, investigator=investigator)
+
+    with TestClient(app) as client:
+        assert client.post("/api/v1/activity/run").status_code == 200
+
+        # 1st call generates brief via LLM; 2nd call hits 24h cache (0 extra LLM calls)
+        b1 = client.post("/api/v1/activity/brief", json={})
+        assert b1.status_code == 200
+        assert b1.json()["likely_attack_pattern"] == "VPN Edge Exploitation"
+        b2 = client.post("/api/v1/activity/brief", json={})
+        assert b2.status_code == 200
+        assert llm_calls["briefs"] == 1
+
+        # Autonomous agentic cycle escalates uncertain surge to Agent 1 once (24h dedup prevents repeats)
+        import asyncio
+
+        res1 = asyncio.run(app.state.activity_analyzer.run_autonomous_agentic_cycle())
+        assert res1["escalated"] is not None
+        assert res1["escalated"]["status"] == "needs_review"
+        assert llm_calls["inv"] == 1
+
+        # Next cycle advances to a different surging target (never repeats the same target within 24h)
+        res2 = asyncio.run(app.state.activity_analyzer.run_autonomous_agentic_cycle())
+        assert res2["escalated"] is not None
+        assert res2["escalated"]["target"] != res1["escalated"]["target"]
+        assert llm_calls["inv"] == 2
+
+        # 3rd cycle covers the 3rd entity and hits daily cap=3; 4th cycle must be a no-op
+        res3 = asyncio.run(app.state.activity_analyzer.run_autonomous_agentic_cycle())
+        assert res3["escalated"] is not None
+        res4 = asyncio.run(app.state.activity_analyzer.run_autonomous_agentic_cycle())
+        assert res4["escalated"] is None
+        assert llm_calls["inv"] == 3

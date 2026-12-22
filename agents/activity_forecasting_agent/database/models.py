@@ -150,3 +150,22 @@ class ActivityAnalysisRunORM(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ThreatCampaignBriefORM(Base):
+    """Cached LLM-synthesized campaign hypothesis and alias analysis for top surges/clusters."""
+
+    __tablename__ = "threat_campaign_briefs"
+
+    brief_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    target_key: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    hypothesis: Mapped[str] = mapped_column(Text, nullable=False)
+    likely_attack_pattern: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    alias_candidates: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    recommended_focus: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.6)
+    model_used: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    tokens_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+

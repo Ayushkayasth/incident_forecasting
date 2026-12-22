@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from agents.activity_forecasting_agent.database.models import (
     ActivityAnalysisRunORM,
     ThreatActivityForecastORM,
+    ThreatCampaignBriefORM,
     ThreatClusterORM,
     ThreatGraphEdgeORM,
     ThreatGraphNodeORM,
@@ -19,6 +20,7 @@ from agents.activity_forecasting_agent.database.models import (
 from agents.intelligence_agent.database.models import (
     ExtractedEntityORM,
     IntelligenceRecordORM,
+    InvestigationORM,
 )
 from shared.schemas.activity import (
     ActivityAnalysisRunSummary,
@@ -26,6 +28,7 @@ from shared.schemas.activity import (
     GraphNodeSummary,
     NodeNeighborhoodView,
     ThreatActivityForecast,
+    ThreatCampaignBrief,
     ThreatClusterSummary,
     ThreatTrendLabel,
 )
@@ -238,6 +241,9 @@ class ActivityRepository:
         latest_run = self.session.scalar(
             select(ActivityAnalysisRunORM).order_by(ActivityAnalysisRunORM.started_at.desc()).limit(1)
         )
+        brief_count = int(
+            self.session.scalar(select(func.count(ThreatCampaignBriefORM.brief_id))) or 0
+        )
         return {
             "total_nodes": node_count,
             "total_edges": edge_count,
@@ -246,10 +252,68 @@ class ActivityRepository:
             "latest_forecasts_total": sum(int(v) for v in by_trend.values()),
             "forecasts_by_trend": {str(k): int(v) for k, v in by_trend.items()},
             "uncertain_surges": uncertain_count,
+            "ai_briefs_count": brief_count,
             "last_run": self._run_to_schema(latest_run).model_dump(mode="json")
             if latest_run
             else None,
         }
+
+    def get_recent_brief(
+        self, target_key: str, *, max_age_hours: int = 24
+    ) -> ThreatCampaignBrief | None:
+        cutoff = to_utc(now_ist() - timedelta(hours=max_age_hours))
+        orm = self.session.scalar(
+            select(ThreatCampaignBriefORM)
+            .where(
+                ThreatCampaignBriefORM.target_key == target_key,
+                ThreatCampaignBriefORM.created_at >= cutoff,
+            )
+            .order_by(ThreatCampaignBriefORM.created_at.desc())
+            .limit(1)
+        )
+        return self._brief_to_schema(orm) if orm else None
+
+    def save_campaign_brief(self, brief: ThreatCampaignBrief) -> ThreatCampaignBrief:
+        orm = ThreatCampaignBriefORM(
+            brief_id=brief.brief_id,
+            target_key=brief.target_key[:256],
+            title=brief.title[:512],
+            hypothesis=brief.hypothesis,
+            likely_attack_pattern=brief.likely_attack_pattern[:256],
+            alias_candidates=brief.alias_candidates,
+            recommended_focus=brief.recommended_focus,
+            confidence=brief.confidence,
+            model_used=brief.model_used[:128],
+            tokens_used=brief.tokens_used,
+            created_at=to_utc(brief.created_at),
+        )
+        self.session.add(orm)
+        self.session.flush()
+        return self._brief_to_schema(orm)
+
+    def list_campaign_briefs(self, *, limit: int = 20) -> list[ThreatCampaignBrief]:
+        rows = self.session.scalars(
+            select(ThreatCampaignBriefORM)
+            .order_by(ThreatCampaignBriefORM.created_at.desc())
+            .limit(limit)
+        ).all()
+        return [self._brief_to_schema(r) for r in rows]
+
+    def find_next_uncertain_surge(self, *, lookback_hours: int = 24) -> ThreatActivityForecast | None:
+        """Pick the highest-scoring uncertain surge not already escalated to Agent 1 in the last 24h."""
+        candidates, _ = self.list_forecasts(needs_investigation_only=True, limit=25)
+        if not candidates:
+            return None
+        cutoff = to_utc(now_ist() - timedelta(hours=lookback_hours))
+        recent_goals = self.session.scalars(
+            select(InvestigationORM.goal).where(InvestigationORM.created_at >= cutoff)
+        ).all()
+        recent_blob = "\n".join(recent_goals).lower()
+        for cand in candidates:
+            marker = f"{cand.entity_type} '{cand.canonical_name}'".lower()
+            if marker not in recent_blob:
+                return cand
+        return None
 
     def list_forecasts(
         self,
@@ -500,4 +564,20 @@ class ActivityRepository:
             elevated_count=orm.elevated_count,
             duration_seconds=orm.duration_seconds,
             error_message=orm.error_message,
+        )
+
+    @staticmethod
+    def _brief_to_schema(orm: ThreatCampaignBriefORM) -> ThreatCampaignBrief:
+        return ThreatCampaignBrief(
+            brief_id=orm.brief_id,
+            target_key=orm.target_key,
+            title=orm.title,
+            hypothesis=orm.hypothesis,
+            likely_attack_pattern=orm.likely_attack_pattern,
+            alias_candidates=list(orm.alias_candidates or []),
+            recommended_focus=orm.recommended_focus,
+            confidence=orm.confidence,
+            model_used=orm.model_used,
+            tokens_used=orm.tokens_used,
+            created_at=to_ist(orm.created_at) or now_ist(),
         )

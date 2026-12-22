@@ -16,8 +16,10 @@ from agents.activity_forecasting_agent.engine.analyzer import ThreatActivityAnal
 from shared.auth import format_ist_csv, require_api_auth, safe_csv_cell
 from shared.schemas.activity import (
     ActivityAnalysisRunSummary,
+    CampaignBriefRequest,
     NodeNeighborhoodView,
     ThreatActivityForecast,
+    ThreatCampaignBrief,
     ThreatClusterSummary,
     ThreatTrendLabel,
     UncertaintyEscalationRequest,
@@ -241,3 +243,38 @@ async def escalate_uncertainty(
         canonical_name=payload.canonical_name,
         allow_web_fetch=payload.allow_web_fetch,
     )
+
+
+@activity_router.get("/briefs", response_model=list[ThreatCampaignBrief])
+def list_campaign_briefs(
+    limit: int = Query(default=15, ge=1, le=50),
+    repo: ActivityRepository = Depends(_get_activity_repo),
+) -> list[ThreatCampaignBrief]:
+    return repo.list_campaign_briefs(limit=limit)
+
+
+@activity_router.post(
+    "/brief",
+    response_model=ThreatCampaignBrief,
+    dependencies=[Depends(require_api_auth)],
+)
+async def create_campaign_brief(
+    payload: CampaignBriefRequest,
+    force_refresh: bool = False,
+    analyzer: ThreatActivityAnalyzer = Depends(_get_analyzer),
+) -> ThreatCampaignBrief:
+    """Synthesize (or return 24h cached) LLM campaign hypothesis for a cluster or entity."""
+    if analyzer.investigator is None or not analyzer.investigator.llm_client.is_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="LLM API key is not configured.",
+        )
+    try:
+        return await analyzer.synthesize_campaign_brief(
+            cluster_key=payload.cluster_key,
+            entity_type=payload.entity_type,
+            canonical_name=payload.canonical_name,
+            force_refresh=force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

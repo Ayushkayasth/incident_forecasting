@@ -123,3 +123,24 @@ class UncertaintyEscalationRequest(BaseModel):
     entity_type: str
     canonical_name: str
     allow_web_fetch: bool = True
+
+
+class ThreatCampaignBrief(BaseModel):
+    brief_id: str
+    target_key: str
+    title: str
+    hypothesis: str
+    likely_attack_pattern: str = ""
+    alias_candidates: list[str] = Field(default_factory=list)
+    recommended_focus: str = ""
+    confidence: float = 0.6
+    model_used: str = ""
+    tokens_used: int = 0
+    created_at: datetime
+
+
+class CampaignBriefRequest(BaseModel):
+    cluster_key: str | None = None
+    entity_type: str | None = None
+    canonical_name: str | None = None
+

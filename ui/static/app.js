@@ -654,6 +654,27 @@ function setupEvents() {
     }
   });
 
+  document.getElementById("activity-brief-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("activity-brief-btn");
+    const fb = document.getElementById("activity-feedback");
+    btn.disabled = true;
+    fb.classList.remove("hidden");
+    fb.textContent = "Synthesizing AI threat campaign hypothesis via OpenRouter...";
+    try {
+      const brief = await fetchJson("/api/v1/activity/brief", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      fb.textContent = `Hypothesis ready for ${brief.title} (${brief.tokens_used} tokens, ${Math.round(brief.confidence * 100)}% conf).`;
+      await Promise.all([loadActivityDashboard(), loadSystemAgents()]);
+    } catch (err) {
+      fb.textContent = `Error: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById("activity-export-csv-btn").addEventListener("click", async () => {
     const params = new URLSearchParams();
     const et = document.getElementById("activity-entity-type").value;
@@ -824,10 +845,35 @@ async function loadActivityDashboard() {
   if (tl) params.set("trend_label", tl);
   if (q) params.set("search", q);
 
-  const [forecastPage, clusters] = await Promise.all([
+  const [forecastPage, clusters, briefs] = await Promise.all([
     fetchJson(`/api/v1/activity/forecasts?${params.toString()}`),
     fetchJson("/api/v1/activity/clusters?limit=15"),
+    fetchJson("/api/v1/activity/briefs?limit=10"),
   ]);
+
+  const bList = document.getElementById("activity-briefs-list");
+  if (!briefs.length) {
+    bList.innerHTML = `<div class="muted">No AI hypotheses yet — auto-generated on cron or click "Generate AI Hypothesis".</div>`;
+  } else {
+    bList.innerHTML = briefs
+      .map(
+        (b) => `
+        <div class="item-card">
+          <div class="item-header">
+            <strong>${escapeHtml(b.title)}</strong>
+            <span class="pill pill-info">${Math.round((b.confidence || 0) * 100)}% conf · ${b.tokens_used} tok</span>
+          </div>
+          <p style="margin:6px 0;">${escapeHtml(b.hypothesis)}</p>
+          <div class="muted">
+            ${b.likely_attack_pattern ? `Pattern: <code>${escapeHtml(b.likely_attack_pattern)}</code> · ` : ""}
+            Generated: <code>${escapeHtml(formatDateLabel(b.created_at))}</code>
+          </div>
+          ${b.recommended_focus ? `<div class="muted" style="margin-top:4px;">Next focus: ${escapeHtml(b.recommended_focus)}</div>` : ""}
+        </div>
+      `
+      )
+      .join("");
+  }
 
   const fList = document.getElementById("activity-forecasts-list");
   if (!forecastPage.items.length) {

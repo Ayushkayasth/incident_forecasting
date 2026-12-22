@@ -1,9 +1,11 @@
 from shared.schemas.activity import (
     ActivityAnalysisRunSummary,
+    CampaignBriefRequest,
     GraphEdgeSummary,
     GraphNodeSummary,
     NodeNeighborhoodView,
     ThreatActivityForecast,
+    ThreatCampaignBrief,
     ThreatClusterSummary,
     ThreatTrendLabel,
     UncertaintyEscalationRequest,
@@ -28,6 +30,7 @@ from shared.schemas.intelligence import (
 __all__ = [
     "ActivityAnalysisRunSummary",
     "CVECorrelationView",
+    "CampaignBriefRequest",
     "CollectionRunStatus",
     "CollectionRunSummary",
     "EntityType",
@@ -43,6 +46,7 @@ __all__ = [
     "RawCollectedItem",
     "SourceTrustTier",
     "ThreatActivityForecast",
+    "ThreatCampaignBrief",
     "ThreatClusterSummary",
     "ThreatTrendLabel",
     "UncertaintyEscalationRequest",

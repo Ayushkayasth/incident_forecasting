@@ -450,11 +450,17 @@ async def _run_cron_cycle(
     summaries = await pipeline.run_all()
     auto_result = await auto_investigator.run_once()
     activity_summary = await activity_analyzer.run() if activity_analyzer is not None else None
+    activity_agentic = (
+        await activity_analyzer.run_autonomous_agentic_cycle()
+        if activity_analyzer is not None
+        else None
+    )
     return {
         "status": "completed",
         "collection_runs": [s.model_dump(mode="json") for s in summaries],
         "auto_investigate": auto_result,
         "activity_analysis": activity_summary.model_dump(mode="json") if activity_summary else None,
+        "activity_agentic": activity_agentic,
     }
 
 
