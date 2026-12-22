@@ -735,19 +735,25 @@ function mountInteractiveGraph(wrapEl, view) {
     .slice(0, 24);
 
   const initialPos = (bloom = false) => {
-    const pos = { [view.center.node_id]: { x: cx, y: cy, vx: 0, vy: 0 } };
+    const pos = {
+      [view.center.node_id]: { x: cx, y: cy, homeX: cx, homeY: cy, vx: 0, vy: 0 },
+    };
     const neighbors = allNodes.slice(1);
-    const radiusX = bloom ? 120 : 285;
-    const radiusY = bloom ? 60 : 124;
+    const homeRx = 285;
+    const homeRy = 124;
     neighbors.forEach((n, idx) => {
       const angle = (2 * Math.PI * idx) / Math.max(1, neighbors.length) - Math.PI / 2;
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
+      const hx = cx + homeRx * cos;
+      const hy = cy + homeRy * sin;
       pos[n.node_id] = {
-        x: cx + radiusX * cos,
-        y: cy + radiusY * sin,
-        vx: bloom ? cos * 7.5 : 0,
-        vy: bloom ? sin * 4.5 : 0,
+        x: bloom ? cx + 95 * cos : hx,
+        y: bloom ? cy + 48 * sin : hy,
+        homeX: hx,
+        homeY: hy,
+        vx: bloom ? cos * 4 : 0,
+        vy: bloom ? sin * 2 : 0,
       };
     });
     return pos;
@@ -1005,8 +1011,8 @@ function mountInteractiveGraph(wrapEl, view) {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy) || 0.1;
-        if (dist < 118) {
-          const repulse = ((118 - dist) / 118) * 1.45;
+        if (dist < 58) {
+          const repulse = ((58 - dist) / 58) * 1.8;
           const fx = (dx / dist) * repulse;
           const fy = (dy / dist) * repulse;
           if (ids[i] !== draggingId) {
@@ -1028,8 +1034,8 @@ function mountInteractiveGraph(wrapEl, view) {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.hypot(dx, dy) || 0.1;
-      const targetLen = 142;
-      const pull = (dist - targetLen) * 0.022;
+      const restLen = Math.hypot(b.homeX - a.homeX, b.homeY - a.homeY) || 140;
+      const pull = (dist - restLen) * 0.032;
       const fx = (dx / dist) * pull;
       const fy = (dy / dist) * pull;
       if (edge.source !== draggingId) {
@@ -1045,11 +1051,11 @@ function mountInteractiveGraph(wrapEl, view) {
     ids.forEach((id, idx) => {
       if (id === draggingId) return;
       const p = posById[id];
-      const anchorForce = idx === 0 ? 0.04 : 0.005;
-      p.vx = (p.vx + (cx - p.x) * anchorForce) * 0.84;
-      p.vy = (p.vy + (cy - p.y) * anchorForce) * 0.84;
-      p.x += Math.max(-10, Math.min(10, p.vx));
-      p.y += Math.max(-10, Math.min(10, p.vy));
+      const homePull = idx === 0 ? 0.11 : 0.095;
+      p.vx = (p.vx + (p.homeX - p.x) * homePull) * 0.78;
+      p.vy = (p.vy + (p.homeY - p.y) * homePull) * 0.78;
+      p.x += Math.max(-22, Math.min(22, p.vx));
+      p.y += Math.max(-22, Math.min(22, p.vy));
     });
 
     syncPositions();
