@@ -713,23 +713,50 @@ function setupEvents() {
   });
 }
 
-function renderGraphSvg(view) {
-  const width = 760;
-  const height = 300;
+function clientToSvgPoint(svgEl, targetEl, clientX, clientY) {
+  const ctm = targetEl.getScreenCTM();
+  if (!ctm) return { x: 0, y: 0 };
+  const pt = svgEl.createSVGPoint();
+  pt.x = clientX;
+  pt.y = clientY;
+  const out = pt.matrixTransform(ctm.inverse());
+  return { x: out.x, y: out.y };
+}
+
+function mountInteractiveGraph(wrapEl, view) {
+  const width = 800;
+  const height = 360;
   const cx = width / 2;
   const cy = height / 2;
-  const neighbors = (view.neighbors || []).slice(0, 14);
-  const posById = { [view.center.node_id]: { x: cx, y: cy } };
-  const radiusX = 270;
-  const radiusY = 108;
+  const allNodes = [view.center, ...(view.neighbors || []).slice(0, 14)];
+  const nodeIds = new Set(allNodes.map((n) => n.node_id));
+  const edges = (view.edges || [])
+    .filter((e) => nodeIds.has(e.source_node_id) && nodeIds.has(e.target_node_id))
+    .slice(0, 24);
 
-  neighbors.forEach((n, idx) => {
-    const angle = (2 * Math.PI * idx) / Math.max(1, neighbors.length);
-    posById[n.node_id] = {
-      x: cx + radiusX * Math.cos(angle),
-      y: cy + radiusY * Math.sin(angle),
-    };
-  });
+  const initialPos = () => {
+    const pos = { [view.center.node_id]: { x: cx, y: cy, vx: 0, vy: 0 } };
+    const neighbors = allNodes.slice(1);
+    const radiusX = 295;
+    const radiusY = 128;
+    neighbors.forEach((n, idx) => {
+      const angle = (2 * Math.PI * idx) / Math.max(1, neighbors.length) - Math.PI / 2;
+      pos[n.node_id] = {
+        x: cx + radiusX * Math.cos(angle),
+        y: cy + radiusY * Math.sin(angle),
+        vx: 0,
+        vy: 0,
+      };
+    });
+    return pos;
+  };
+
+  let posById = initialPos();
+  let panX = 0;
+  let panY = 0;
+  let zoom = 1;
+  let physicsOn = false;
+  let rafId = null;
 
   const typeColor = {
     threat_actor: "#ef4444",
@@ -741,38 +768,312 @@ function renderGraphSvg(view) {
     attack_technique: "#f472b6",
   };
 
-  const edgesSvg = (view.edges || [])
-    .slice(0, 20)
-    .map((e) => {
+  const edgesHtml = edges
+    .map((e, idx) => {
       const p1 = posById[e.source_node_id];
       const p2 = posById[e.target_node_id];
-      if (!p1 || !p2) return "";
-      const mx = (p1.x + p2.x) / 2;
-      const my = (p1.y + p2.y) / 2;
+      const t = 0.44 + ((idx % 3) - 1) * 0.1;
+      const lx = p1.x + (p2.x - p1.x) * t;
+      const ly = p1.y + (p2.y - p1.y) * t;
       return `
-        <line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="#3b4659" stroke-width="1.4" />
-        <text x="${mx.toFixed(1)}" y="${(my - 3).toFixed(1)}" fill="#94a3b8" font-size="9" text-anchor="middle">${escapeHtml(e.relation_type)}</text>
-      `;
-    })
-    .join("");
-
-  const nodesSvg = [view.center, ...neighbors]
-    .map((n, idx) => {
-      const p = posById[n.node_id];
-      if (!p) return "";
-      const color = typeColor[n.entity_type] || "#94a3b8";
-      const r = idx === 0 ? 18 : 11;
-      const label = `${n.display_name}`.slice(0, 24);
-      return `
-        <g style="cursor:pointer;" data-graph-type="${escapeHtml(n.entity_type)}" data-graph-name="${escapeHtml(n.canonical_name)}">
-          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="2" />
-          <text x="${p.x.toFixed(1)}" y="${(p.y + r + 12).toFixed(1)}" fill="#e2e8f0" font-size="10" text-anchor="middle">${escapeHtml(label)}</text>
+        <g class="graph-edge-group" data-edge-idx="${idx}" data-source="${escapeHtml(e.source_node_id)}" data-target="${escapeHtml(e.target_node_id)}" data-t="${t.toFixed(2)}">
+          <line class="graph-edge" x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="#3b4659" stroke-width="1.5" />
+          <text class="graph-edge-label" x="${lx.toFixed(1)}" y="${(ly - 3).toFixed(1)}" fill="#94a3b8" font-size="9" text-anchor="middle" paint-order="stroke" stroke="#0d1016" stroke-width="3.5" stroke-linejoin="round">${escapeHtml(e.relation_type)}</text>
         </g>
       `;
     })
     .join("");
 
-  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}">${edgesSvg}${nodesSvg}</svg>`;
+  const nodesHtml = allNodes
+    .map((n, idx) => {
+      const p = posById[n.node_id];
+      const color = typeColor[n.entity_type] || "#94a3b8";
+      const r = idx === 0 ? 18 : 11;
+      const label = `${n.display_name}`.slice(0, 24);
+      return `
+        <g class="graph-node" transform="translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})" data-node-id="${escapeHtml(n.node_id)}" data-graph-type="${escapeHtml(n.entity_type)}" data-graph-name="${escapeHtml(n.canonical_name)}">
+          <circle r="${r}" fill="#0d1016" />
+          <circle class="node-ring" r="${r}" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="2" />
+          <text x="0" y="${r + 13}" fill="#e2e8f0" font-size="10" text-anchor="middle" paint-order="stroke" stroke="#0d1016" stroke-width="3.5" stroke-linejoin="round">${escapeHtml(label)}</text>
+        </g>
+      `;
+    })
+    .join("");
+
+  wrapEl.innerHTML = `
+    <div class="graph-controls">
+      <button type="button" class="btn btn-sm" data-graph-action="physics" title="Toggle gentle force-directed simulation">Physics: Off</button>
+      <button type="button" class="btn btn-sm" data-graph-action="zoom-in" title="Zoom in">+</button>
+      <button type="button" class="btn btn-sm" data-graph-action="zoom-out" title="Zoom out">-</button>
+      <button type="button" class="btn btn-sm" data-graph-action="reset" title="Reset node positions and zoom">Reset</button>
+    </div>
+    <svg class="graph-svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}">
+      <g class="graph-viewport" transform="translate(0, 0) scale(1)">
+        <g class="graph-edges">${edgesHtml}</g>
+        <g class="graph-nodes">${nodesHtml}</g>
+      </g>
+    </svg>
+    <div class="graph-hint">Drag nodes to move · Drag background to pan · Scroll to zoom · Click node to jump</div>
+  `;
+
+  const svgEl = wrapEl.querySelector(".graph-svg");
+  const viewportEl = wrapEl.querySelector(".graph-viewport");
+  const edgeEls = Array.from(wrapEl.querySelectorAll(".graph-edge-group")).map((g) => ({
+    el: g,
+    line: g.querySelector("line"),
+    label: g.querySelector("text"),
+    source: g.dataset.source,
+    target: g.dataset.target,
+    t: parseFloat(g.dataset.t || "0.5"),
+  }));
+  const nodeEls = new Map();
+  wrapEl.querySelectorAll(".graph-node").forEach((g) => {
+    nodeEls.set(g.dataset.nodeId, g);
+  });
+
+  function applyViewport() {
+    viewportEl.setAttribute("transform", `translate(${panX.toFixed(2)}, ${panY.toFixed(2)}) scale(${zoom.toFixed(3)})`);
+  }
+
+  function syncPositions() {
+    nodeEls.forEach((g, id) => {
+      const p = posById[id];
+      if (p) {
+        g.setAttribute("transform", `translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`);
+      }
+    });
+    edgeEls.forEach((edge) => {
+      const p1 = posById[edge.source];
+      const p2 = posById[edge.target];
+      if (!p1 || !p2) return;
+      edge.line.setAttribute("x1", p1.x.toFixed(1));
+      edge.line.setAttribute("y1", p1.y.toFixed(1));
+      edge.line.setAttribute("x2", p2.x.toFixed(1));
+      edge.line.setAttribute("y2", p2.y.toFixed(1));
+      const lx = p1.x + (p2.x - p1.x) * edge.t;
+      const ly = p1.y + (p2.y - p1.y) * edge.t;
+      edge.label.setAttribute("x", lx.toFixed(1));
+      edge.label.setAttribute("y", (ly - 3).toFixed(1));
+    });
+  }
+
+  function highlightConnected(activeId) {
+    edgeEls.forEach((edge) => {
+      const isConnected = activeId && (edge.source === activeId || edge.target === activeId);
+      edge.line.setAttribute("stroke", isConnected ? "#60a5fa" : "#3b4659");
+      edge.line.setAttribute("stroke-width", isConnected ? "2.1" : "1.5");
+      edge.label.setAttribute("fill", isConnected ? "#e2e8f0" : "#94a3b8");
+    });
+  }
+
+  let dragState = null;
+
+  nodeEls.forEach((g, nodeId) => {
+    g.addEventListener("pointerenter", () => {
+      if (!dragState) highlightConnected(nodeId);
+    });
+    g.addEventListener("pointerleave", () => {
+      if (!dragState) highlightConnected(null);
+    });
+    g.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      g.setPointerCapture(e.pointerId);
+      g.classList.add("is-dragging");
+      highlightConnected(nodeId);
+      const startSvg = clientToSvgPoint(svgEl, viewportEl, e.clientX, e.clientY);
+      const startPos = posById[nodeId];
+      dragState = {
+        mode: "node",
+        nodeId,
+        el: g,
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        offsetX: startPos.x - startSvg.x,
+        offsetY: startPos.y - startSvg.y,
+        moved: false,
+      };
+    });
+    g.addEventListener("pointermove", (e) => {
+      if (!dragState || dragState.mode !== "node" || dragState.nodeId !== nodeId) return;
+      const dist = Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY);
+      if (dist > 4) dragState.moved = true;
+      const pt = clientToSvgPoint(svgEl, viewportEl, e.clientX, e.clientY);
+      const p = posById[nodeId];
+      if (p) {
+        p.x = pt.x + dragState.offsetX;
+        p.y = pt.y + dragState.offsetY;
+        p.vx = 0;
+        p.vy = 0;
+        syncPositions();
+      }
+    });
+    const finishNodeDrag = () => {
+      if (!dragState || dragState.mode !== "node" || dragState.nodeId !== nodeId) return;
+      const moved = dragState.moved;
+      dragState = null;
+      g.classList.remove("is-dragging");
+      highlightConnected(null);
+      if (!moved) {
+        const gt = g.dataset.graphType;
+        const gn = g.dataset.graphName;
+        if (gt && gn) {
+          document.getElementById("graph-entity-type").value = gt;
+          document.getElementById("graph-entity-name").value = gn;
+          loadGraphNode(gt, gn);
+        }
+      }
+    };
+    g.addEventListener("pointerup", finishNodeDrag);
+    g.addEventListener("pointercancel", finishNodeDrag);
+  });
+
+  svgEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    svgEl.setPointerCapture(e.pointerId);
+    svgEl.classList.add("is-panning");
+    const startRoot = clientToSvgPoint(svgEl, svgEl, e.clientX, e.clientY);
+    dragState = {
+      mode: "pan",
+      pointerId: e.pointerId,
+      startRootX: startRoot.x,
+      startRootY: startRoot.y,
+      startPanX: panX,
+      startPanY: panY,
+      moved: false,
+    };
+  });
+
+  svgEl.addEventListener("pointermove", (e) => {
+    if (!dragState || dragState.mode !== "pan") return;
+    const curRoot = clientToSvgPoint(svgEl, svgEl, e.clientX, e.clientY);
+    panX = dragState.startPanX + (curRoot.x - dragState.startRootX);
+    panY = dragState.startPanY + (curRoot.y - dragState.startRootY);
+    applyViewport();
+  });
+
+  const finishPan = () => {
+    if (!dragState || dragState.mode !== "pan") return;
+    dragState = null;
+    svgEl.classList.remove("is-panning");
+  };
+  svgEl.addEventListener("pointerup", finishPan);
+  svgEl.addEventListener("pointercancel", finishPan);
+
+  wrapEl.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const before = clientToSvgPoint(svgEl, viewportEl, e.clientX, e.clientY);
+      const rootPt = clientToSvgPoint(svgEl, svgEl, e.clientX, e.clientY);
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      zoom = Math.max(0.4, Math.min(3.0, zoom * factor));
+      panX = rootPt.x - before.x * zoom;
+      panY = rootPt.y - before.y * zoom;
+      applyViewport();
+    },
+    { passive: false }
+  );
+
+  function zoomAroundCenter(factor) {
+    const nextZoom = Math.max(0.4, Math.min(3.0, zoom * factor));
+    const ratio = nextZoom / zoom;
+    panX = cx - (cx - panX) * ratio;
+    panY = cy - (cy - panY) * ratio;
+    zoom = nextZoom;
+    applyViewport();
+  }
+
+  function stepPhysics() {
+    if (!physicsOn || !document.body.contains(svgEl)) {
+      rafId = null;
+      return;
+    }
+    const ids = allNodes.map((n) => n.node_id);
+    const draggingId = dragState && dragState.mode === "node" ? dragState.nodeId : null;
+
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const a = posById[ids[i]];
+        const b = posById[ids[j]];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 0.1;
+        if (dist < 110) {
+          const repulse = ((110 - dist) / 110) * 1.15;
+          const fx = (dx / dist) * repulse;
+          const fy = (dy / dist) * repulse;
+          if (ids[i] !== draggingId) {
+            a.vx -= fx;
+            a.vy -= fy;
+          }
+          if (ids[j] !== draggingId) {
+            b.vx += fx;
+            b.vy += fy;
+          }
+        }
+      }
+    }
+
+    edges.forEach((edge) => {
+      const a = posById[edge.source];
+      const b = posById[edge.target];
+      if (!a || !b) return;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy) || 0.1;
+      const targetLen = 145;
+      const pull = (dist - targetLen) * 0.014;
+      const fx = (dx / dist) * pull;
+      const fy = (dy / dist) * pull;
+      if (edge.source !== draggingId) {
+        a.vx += fx;
+        a.vy += fy;
+      }
+      if (edge.target !== draggingId) {
+        b.vx -= fx;
+        b.vy -= fy;
+      }
+    });
+
+    ids.forEach((id, idx) => {
+      if (id === draggingId) return;
+      const p = posById[id];
+      const anchorForce = idx === 0 ? 0.035 : 0.004;
+      p.vx = (p.vx + (cx - p.x) * anchorForce) * 0.82;
+      p.vy = (p.vy + (cy - p.y) * anchorForce) * 0.82;
+      p.x += Math.max(-8, Math.min(8, p.vx));
+      p.y += Math.max(-8, Math.min(8, p.vy));
+    });
+
+    syncPositions();
+    rafId = window.requestAnimationFrame(stepPhysics);
+  }
+
+  wrapEl.querySelectorAll("[data-graph-action]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const action = btn.dataset.graphAction;
+      if (action === "zoom-in") zoomAroundCenter(1.2);
+      else if (action === "zoom-out") zoomAroundCenter(0.83);
+      else if (action === "reset") {
+        posById = initialPos();
+        panX = 0;
+        panY = 0;
+        zoom = 1;
+        applyViewport();
+        syncPositions();
+      } else if (action === "physics") {
+        physicsOn = !physicsOn;
+        btn.textContent = physicsOn ? "Physics: On" : "Physics: Off";
+        btn.classList.toggle("btn-active", physicsOn);
+        if (physicsOn && !rafId) {
+          rafId = window.requestAnimationFrame(stepPhysics);
+        }
+      }
+    });
+  });
 }
 
 async function loadGraphNode(entityType, name) {
@@ -804,7 +1105,7 @@ async function loadGraphNode(entityType, name) {
         </div>
         <span class="muted">Last seen: ${escapeHtml(formatDateLabel(view.center.last_seen_at))}</span>
       </div>
-      <div class="graph-svg-wrap">${renderGraphSvg(view)}</div>
+      <div class="graph-svg-wrap"></div>
       <div class="graph-legend">
         <span><i class="legend-dot" style="background:#ef4444;"></i>threat_actor</span>
         <span><i class="legend-dot" style="background:#f59e0b;"></i>malware</span>
@@ -813,18 +1114,15 @@ async function loadGraphNode(entityType, name) {
         <span><i class="legend-dot" style="background:#22d3ee;"></i>vendor</span>
         <span><i class="legend-dot" style="background:#a78bfa;"></i>cwe</span>
         <span><i class="legend-dot" style="background:#f472b6;"></i>attack_technique</span>
-        <span class="muted" style="margin-left:auto;">Click any node to jump</span>
+        <span class="muted" style="margin-left:auto;">Click node to jump · Drag nodes or canvas to explore</span>
       </div>
       ${cvePills ? `<div class="btn-row" style="margin-top:6px;margin-bottom:6px;">${cvePills}</div>` : ""}
       ${sampleHtml}
     `;
-    box.querySelectorAll("g[data-graph-type]").forEach((g) => {
-      g.addEventListener("click", () => {
-        document.getElementById("graph-entity-type").value = g.dataset.graphType;
-        document.getElementById("graph-entity-name").value = g.dataset.graphName;
-        loadGraphNode(g.dataset.graphType, g.dataset.graphName);
-      });
-    });
+    const wrapEl = box.querySelector(".graph-svg-wrap");
+    if (wrapEl) {
+      mountInteractiveGraph(wrapEl, view);
+    }
   } catch (err) {
     box.innerHTML = `<span class="muted">${escapeHtml(err.message)}</span>`;
   }

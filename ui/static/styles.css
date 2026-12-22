@@ -533,12 +533,83 @@ textarea { width: 100%; resize: vertical; }
 }
 
 .graph-svg-wrap {
+  position: relative;
   width: 100%;
-  overflow-x: auto;
-  background: #101318;
+  overflow: hidden;
+  background: radial-gradient(circle at center, #141923 0%, #0d1016 100%);
   border: 1px solid var(--border);
   border-radius: 6px;
   margin: 8px 0;
+  user-select: none;
+  touch-action: none;
+}
+
+.graph-svg {
+  display: block;
+  width: 100%;
+  height: 360px;
+  cursor: grab;
+}
+
+.graph-svg.is-panning {
+  cursor: grabbing;
+}
+
+.graph-node {
+  cursor: grab;
+}
+
+.graph-node.is-dragging {
+  cursor: grabbing;
+}
+
+.graph-node:hover circle.node-ring,
+.graph-node.is-dragging circle.node-ring {
+  stroke-width: 3;
+  filter: drop-shadow(0 0 6px rgba(96, 165, 250, 0.55));
+}
+
+.graph-edge {
+  transition: stroke 0.12s ease, stroke-opacity 0.12s ease;
+}
+
+.graph-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  background: rgba(15, 19, 26, 0.85);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 4px;
+  backdrop-filter: blur(4px);
+}
+
+.graph-controls .btn-sm {
+  padding: 3px 8px;
+  font-size: 0.72rem;
+}
+
+.graph-controls .btn-active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: var(--accent);
+  color: #bfdbfe;
+}
+
+.graph-hint {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  z-index: 2;
+  font-size: 0.7rem;
+  color: var(--muted);
+  background: rgba(15, 19, 26, 0.78);
+  padding: 2px 7px;
+  border-radius: 4px;
+  pointer-events: none;
 }
 
 .hypothesis-card {
