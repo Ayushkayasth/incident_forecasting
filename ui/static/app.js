@@ -1003,6 +1003,10 @@ function mountInteractiveGraph(wrapEl, view) {
     }
     const ids = allNodes.map((n) => n.node_id);
     const draggingId = dragState && dragState.mode === "node" ? dragState.nodeId : null;
+    const centerId = view.center.node_id;
+    const centerPos = posById[centerId];
+    const centerDx = centerPos ? centerPos.x - centerPos.homeX : 0;
+    const centerDy = centerPos ? centerPos.y - centerPos.homeY : 0;
 
     for (let i = 0; i < ids.length; i += 1) {
       for (let j = i + 1; j < ids.length; j += 1) {
@@ -1035,7 +1039,7 @@ function mountInteractiveGraph(wrapEl, view) {
       const dy = b.y - a.y;
       const dist = Math.hypot(dx, dy) || 0.1;
       const restLen = Math.hypot(b.homeX - a.homeX, b.homeY - a.homeY) || 140;
-      const pull = (dist - restLen) * 0.032;
+      const pull = (dist - restLen) * 0.045;
       const fx = (dx / dist) * pull;
       const fy = (dy / dist) * pull;
       if (edge.source !== draggingId) {
@@ -1051,11 +1055,14 @@ function mountInteractiveGraph(wrapEl, view) {
     ids.forEach((id, idx) => {
       if (id === draggingId) return;
       const p = posById[id];
-      const homePull = idx === 0 ? 0.11 : 0.095;
-      p.vx = (p.vx + (p.homeX - p.x) * homePull) * 0.78;
-      p.vy = (p.vy + (p.homeY - p.y) * homePull) * 0.78;
-      p.x += Math.max(-22, Math.min(22, p.vx));
-      p.y += Math.max(-22, Math.min(22, p.vy));
+      const isCenter = idx === 0;
+      const targetX = isCenter ? p.homeX : p.homeX + centerDx;
+      const targetY = isCenter ? p.homeY : p.homeY + centerDy;
+      const homePull = isCenter ? 0.105 : draggingId === centerId ? 0.048 : 0.085;
+      p.vx = (p.vx + (targetX - p.x) * homePull) * 0.8;
+      p.vy = (p.vy + (targetY - p.y) * homePull) * 0.8;
+      p.x += Math.max(-24, Math.min(24, p.vx));
+      p.y += Math.max(-24, Math.min(24, p.vy));
     });
 
     syncPositions();
