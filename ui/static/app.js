@@ -736,24 +736,20 @@ function mountInteractiveGraph(wrapEl, view) {
 
   const initialPos = (bloom = false) => {
     const pos = {
-      [view.center.node_id]: { x: cx, y: cy, homeX: cx, homeY: cy, vx: 0, vy: 0 },
+      [view.center.node_id]: { x: cx, y: cy, vx: 0, vy: 0 },
     };
     const neighbors = allNodes.slice(1);
-    const homeRx = 285;
-    const homeRy = 124;
+    const rx = bloom ? 52 : 135;
+    const ry = bloom ? 42 : 112;
     neighbors.forEach((n, idx) => {
       const angle = (2 * Math.PI * idx) / Math.max(1, neighbors.length) - Math.PI / 2;
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
-      const hx = cx + homeRx * cos;
-      const hy = cy + homeRy * sin;
       pos[n.node_id] = {
-        x: bloom ? cx + 95 * cos : hx,
-        y: bloom ? cy + 48 * sin : hy,
-        homeX: hx,
-        homeY: hy,
+        x: cx + rx * cos,
+        y: cy + ry * sin,
         vx: bloom ? cos * 4 : 0,
-        vy: bloom ? sin * 2 : 0,
+        vy: bloom ? sin * 4 : 0,
       };
     });
     return pos;
@@ -866,12 +862,23 @@ function mountInteractiveGraph(wrapEl, view) {
   }
 
   function highlightConnected(activeId) {
+    const connectedIds = new Set();
+    if (activeId) connectedIds.add(activeId);
     edgeEls.forEach((edge) => {
       const isConnected = Boolean(activeId && (edge.source === activeId || edge.target === activeId));
-      edge.line.setAttribute("stroke", isConnected ? "#60a5fa" : "#3b4659");
-      edge.line.setAttribute("stroke-width", isConnected ? "2.2" : "1.5");
+      if (isConnected) {
+        connectedIds.add(edge.source);
+        connectedIds.add(edge.target);
+      }
+      edge.el.classList.toggle("is-highlighted", isConnected);
+      edge.el.classList.toggle("is-dimmed", Boolean(activeId && !isConnected));
+      edge.line.setAttribute("stroke", isConnected ? "#93c5fd" : "#3b4659");
+      edge.line.setAttribute("stroke-width", isConnected ? "2.1" : "1.4");
       edge.line.classList.toggle("is-active", isConnected);
       edge.label.setAttribute("fill", isConnected ? "#e2e8f0" : "#94a3b8");
+    });
+    nodeEls.forEach((g, id) => {
+      g.classList.toggle("is-dimmed", Boolean(activeId && !connectedIds.has(id)));
     });
   }
 
@@ -1004,33 +1011,35 @@ function mountInteractiveGraph(wrapEl, view) {
     const ids = allNodes.map((n) => n.node_id);
     const draggingId = dragState && dragState.mode === "node" ? dragState.nodeId : null;
     const centerId = view.center.node_id;
-    const centerPos = posById[centerId];
-    const centerDx = centerPos ? centerPos.x - centerPos.homeX : 0;
-    const centerDy = centerPos ? centerPos.y - centerPos.homeY : 0;
 
+    // 1. Many-body repulsion (Coulomb-style forceManyBody so trailing nodes fan cleanly)
     for (let i = 0; i < ids.length; i += 1) {
       for (let j = i + 1; j < ids.length; j += 1) {
         const a = posById[ids[i]];
         const b = posById[ids[j]];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy) || 0.1;
-        if (dist < 58) {
-          const repulse = ((58 - dist) / 58) * 1.8;
-          const fx = (dx / dist) * repulse;
-          const fy = (dy / dist) * repulse;
-          if (ids[i] !== draggingId) {
-            a.vx -= fx;
-            a.vy -= fy;
-          }
-          if (ids[j] !== draggingId) {
-            b.vx += fx;
-            b.vy += fy;
-          }
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        if (dx === 0 && dy === 0) {
+          dx = 0.5;
+          dy = -0.5;
+        }
+        const d2 = Math.max(256, dx * dx + dy * dy);
+        const d = Math.sqrt(d2);
+        const repel = 4400 / d2;
+        const fx = (dx / d) * repel;
+        const fy = (dy / d) * repel;
+        if (ids[i] !== draggingId) {
+          a.vx -= fx;
+          a.vy -= fy;
+        }
+        if (ids[j] !== draggingId) {
+          b.vx += fx;
+          b.vy += fy;
         }
       }
     }
 
+    // 2. Elastic link springs (pulls neighbors naturally behind any dragged node)
     edges.forEach((edge) => {
       const a = posById[edge.source];
       const b = posById[edge.target];
@@ -1038,8 +1047,8 @@ function mountInteractiveGraph(wrapEl, view) {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.hypot(dx, dy) || 0.1;
-      const restLen = Math.hypot(b.homeX - a.homeX, b.homeY - a.homeY) || 140;
-      const pull = (dist - restLen) * 0.045;
+      const restLen = 112;
+      const pull = (dist - restLen) * 0.082;
       const fx = (dx / dist) * pull;
       const fy = (dy / dist) * pull;
       if (edge.source !== draggingId) {
@@ -1052,15 +1061,14 @@ function mountInteractiveGraph(wrapEl, view) {
       }
     });
 
-    ids.forEach((id, idx) => {
+    // 3. Soft canvas centering gravity + damped velocity integration
+    ids.forEach((id) => {
       if (id === draggingId) return;
       const p = posById[id];
-      const isCenter = idx === 0;
-      const targetX = isCenter ? p.homeX : p.homeX + centerDx;
-      const targetY = isCenter ? p.homeY : p.homeY + centerDy;
-      const homePull = isCenter ? 0.105 : draggingId === centerId ? 0.048 : 0.085;
-      p.vx = (p.vx + (targetX - p.x) * homePull) * 0.8;
-      p.vy = (p.vy + (targetY - p.y) * homePull) * 0.8;
+      const isCenter = id === centerId;
+      const gravity = draggingId ? (isCenter ? 0.025 : 0.005) : isCenter ? 0.055 : 0.008;
+      p.vx = (p.vx + (cx - p.x) * gravity) * 0.8;
+      p.vy = (p.vy + (cy - p.y) * gravity) * 0.8;
       p.x += Math.max(-24, Math.min(24, p.vx));
       p.y += Math.max(-24, Math.min(24, p.vy));
     });

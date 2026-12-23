@@ -557,10 +557,15 @@ textarea { width: 100%; resize: vertical; }
 
 .graph-node {
   cursor: grab;
+  transition: opacity 0.16s ease;
 }
 
 .graph-node.is-dragging {
   cursor: grabbing;
+}
+
+.graph-node.is-dimmed {
+  opacity: 0.22;
 }
 
 .graph-node circle.node-ring {
@@ -571,13 +576,27 @@ textarea { width: 100%; resize: vertical; }
 
 .graph-node:hover circle.node-ring,
 .graph-node.is-dragging circle.node-ring {
-  transform: scale(1.18);
+  transform: scale(1.22);
   stroke-width: 3;
   filter: drop-shadow(0 0 8px rgba(96, 165, 250, 0.65));
 }
 
 .graph-edge {
-  transition: stroke 0.14s ease, stroke-opacity 0.14s ease;
+  transition: stroke 0.16s ease, stroke-opacity 0.16s ease;
+}
+
+.graph-edge-group.is-dimmed .graph-edge {
+  stroke-opacity: 0.18;
+}
+
+.graph-edge-label {
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  pointer-events: none;
+}
+
+.graph-edge-group.is-highlighted .graph-edge-label {
+  opacity: 0.95;
 }
 
 .graph-edge.is-active {
