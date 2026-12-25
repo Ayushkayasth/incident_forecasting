@@ -860,7 +860,7 @@ class ActivityRepository:
         if center is None:
             return None
 
-        edges = self.session.scalars(
+        candidate_edges = self.session.scalars(
             select(ThreatGraphEdgeORM)
             .where(
                 or_(
@@ -869,8 +869,55 @@ class ActivityRepository:
                 )
             )
             .order_by(ThreatGraphEdgeORM.weight.desc(), ThreatGraphEdgeORM.record_count.desc())
-            .limit(limit)
+            .limit(max(limit * 5, 150))
         ).all()
+
+        # Select a type-balanced neighborhood so heavy ATT&CK edges don't crowd out actors/CVEs/products/IOCs
+        from collections import defaultdict
+
+        type_order = [
+            "threat_actor",
+            "malware",
+            "campaign",
+            "cve",
+            "product",
+            "vendor",
+            "cwe",
+            "ip",
+            "domain",
+            "hash",
+            "url",
+            "attack_technique",
+        ]
+        by_neighbor_type: dict[str, list[ThreatGraphEdgeORM]] = defaultdict(list)
+        for e in candidate_edges:
+            n_type = e.target_type if e.source_node_id == center.node_id else e.source_type
+            by_neighbor_type[n_type].append(e)
+
+        selected_edges: list[ThreatGraphEdgeORM] = []
+        selected_ids: set[str] = set()
+        # First pass: guarantee top 4 of every distinct non-technique neighbor type and top 6 techniques
+        for n_type in type_order + [t for t in by_neighbor_type if t not in type_order]:
+            quota = 6 if n_type == "attack_technique" else 4
+            for e in by_neighbor_type.get(n_type, [])[:quota]:
+                if len(selected_edges) >= limit:
+                    break
+                if e.edge_id not in selected_ids:
+                    selected_edges.append(e)
+                    selected_ids.add(e.edge_id)
+            if len(selected_edges) >= limit:
+                break
+
+        # Second pass: fill any remaining slots by overall edge weight
+        if len(selected_edges) < limit:
+            for e in candidate_edges:
+                if len(selected_edges) >= limit:
+                    break
+                if e.edge_id not in selected_ids:
+                    selected_edges.append(e)
+                    selected_ids.add(e.edge_id)
+
+        edges = sorted(selected_edges, key=lambda e: (e.weight, e.record_count), reverse=True)
 
         neighbor_ids = {
             e.target_node_id if e.source_node_id == center.node_id else e.source_node_id

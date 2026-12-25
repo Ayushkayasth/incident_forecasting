@@ -751,24 +751,134 @@ function clientToSvgPoint(svgEl, targetEl, clientX, clientY) {
   return { x: out.x, y: out.y };
 }
 
+const MITRE_ATTACK_NAMES = {
+  T1003: "OS Credential Dumping",
+  T1005: "Data from Local System",
+  T1016: "System Network Config Discovery",
+  T1021: "Remote Services",
+  T1027: "Obfuscated Files or Info",
+  "T1027.002": "Software Packing",
+  T1033: "System Owner/User Discovery",
+  T1036: "Masquerading",
+  "T1036.005": "Match Legitimate Name",
+  T1041: "Exfiltration Over C2",
+  T1046: "Network Service Discovery",
+  T1047: "WMI Execution",
+  T1053: "Scheduled Task/Job",
+  "T1053.005": "Scheduled Task",
+  T1055: "Process Injection",
+  T1056: "Input Capture",
+  "T1056.001": "Keylogging",
+  T1059: "Command & Scripting",
+  "T1059.001": "PowerShell",
+  "T1059.003": "Windows Cmd Shell",
+  "T1059.004": "Unix Shell",
+  T1070: "Indicator Removal",
+  "T1070.004": "File Deletion",
+  T1071: "App Layer Protocol C2",
+  "T1071.001": "Web Protocols C2",
+  T1078: "Valid Accounts",
+  T1082: "System Info Discovery",
+  T1083: "File & Dir Discovery",
+  T1090: "Proxy / Relay",
+  "T1090.003": "Multi-hop Proxy",
+  T1105: "Ingress Tool Transfer",
+  T1110: "Brute Force",
+  T1133: "External Remote Services",
+  T1140: "Deobfuscate/Decode",
+  T1190: "Exploit Public App",
+  T1203: "Client Exploitation",
+  T1204: "User Execution",
+  T1218: "System Binary Proxy",
+  T1486: "Data Encrypted (Ransom)",
+  T1489: "Service Stop",
+  T1490: "Inhibit System Recovery",
+  T1496: "Resource Hijacking (Mining)",
+  T1543: "Create/Modify System Process",
+  T1547: "Boot/Logon Autostart",
+  T1562: "Impair Defenses",
+  T1566: "Phishing",
+  "T1566.001": "Spearphishing Attach.",
+  "T1566.002": "Spearphishing Link",
+  T1567: "Exfil Over Web Service",
+  T1569: "System Services",
+  T1572: "Protocol Tunneling",
+  T1574: "Hijack Execution Flow",
+  T1592: "Gather Victim Host Info",
+};
+
+function resolveMitreName(code) {
+  const up = String(code || "").trim().toUpperCase();
+  if (MITRE_ATTACK_NAMES[up]) return MITRE_ATTACK_NAMES[up];
+  const parent = up.split(".")[0];
+  return MITRE_ATTACK_NAMES[parent] || "";
+}
+
+function formatGraphNodeLabel(node) {
+  if (node.entity_type === "attack_technique") {
+    const desc = resolveMitreName(node.display_name);
+    if (desc) return `${node.display_name} · ${desc}`.slice(0, 26);
+  }
+  return `${node.display_name}`.slice(0, 24);
+}
+
+function formatGraphNodeTitle(node) {
+  const parts = [`${node.display_name} (${node.entity_type})`];
+  if (node.entity_type === "attack_technique") {
+    const desc = resolveMitreName(node.display_name);
+    if (desc) parts.push(`MITRE ATT&CK: ${desc}`);
+  }
+  parts.push(`Records: ${node.record_count ?? 0} · Sources: ${node.source_count ?? 0}${node.kev_count ? ` · KEV: ${node.kev_count}` : ""}`);
+  return parts.join("\n");
+}
+
+function selectBalancedGraphNeighbors(neighbors, maxCount = 16) {
+  const list = neighbors || [];
+  const picked = [];
+  const seen = new Set();
+  const nonTech = list.filter((n) => n.entity_type !== "attack_technique");
+  const tech = list.filter((n) => n.entity_type === "attack_technique");
+  // Prioritize actors/malware/CVEs/products/IOCs first, reserving up to 6 slots for top ATT&CK techniques
+  for (const n of nonTech.slice(0, Math.max(0, maxCount - Math.min(6, tech.length)))) {
+    if (!seen.has(n.node_id)) {
+      picked.push(n);
+      seen.add(n.node_id);
+    }
+  }
+  for (const n of tech.slice(0, Math.max(0, maxCount - picked.length))) {
+    if (!seen.has(n.node_id)) {
+      picked.push(n);
+      seen.add(n.node_id);
+    }
+  }
+  for (const n of list) {
+    if (picked.length >= maxCount) break;
+    if (!seen.has(n.node_id)) {
+      picked.push(n);
+      seen.add(n.node_id);
+    }
+  }
+  return picked;
+}
+
 function mountInteractiveGraph(wrapEl, view) {
-  const width = 800;
-  const height = 360;
+  const width = 820;
+  const height = 390;
   const cx = width / 2;
-  const cy = height / 2;
-  const allNodes = [view.center, ...(view.neighbors || []).slice(0, 14)];
+  const cy = height / 2 - 4;
+  const allNodes = [view.center, ...selectBalancedGraphNeighbors(view.neighbors, 16)];
   const nodeIds = new Set(allNodes.map((n) => n.node_id));
   const edges = (view.edges || [])
     .filter((e) => nodeIds.has(e.source_node_id) && nodeIds.has(e.target_node_id))
-    .slice(0, 24);
+    .slice(0, 28);
 
   const initialPos = (bloom = false) => {
     const pos = {
       [view.center.node_id]: { x: cx, y: cy, vx: 0, vy: 0 },
     };
     const neighbors = allNodes.slice(1);
-    const rx = bloom ? 52 : 135;
-    const ry = bloom ? 42 : 112;
+    const rx = bloom ? 54 : 165;
+    const ry = bloom ? 42 : 118;
     neighbors.forEach((n, idx) => {
       const angle = (2 * Math.PI * idx) / Math.max(1, neighbors.length) - Math.PI / 2;
       const cos = Math.cos(angle);
@@ -826,9 +936,11 @@ function mountInteractiveGraph(wrapEl, view) {
       const p = posById[n.node_id];
       const color = typeColor[n.entity_type] || "#94a3b8";
       const r = idx === 0 ? 18 : 11;
-      const label = `${n.display_name}`.slice(0, 24);
+      const label = formatGraphNodeLabel(n);
+      const tooltip = formatGraphNodeTitle(n);
       return `
         <g class="graph-node" transform="translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})" data-node-id="${escapeHtml(n.node_id)}" data-graph-type="${escapeHtml(n.entity_type)}" data-graph-name="${escapeHtml(n.canonical_name)}">
+          <title>${escapeHtml(tooltip)}</title>
           <circle r="${r}" fill="#0d1016" />
           <circle class="node-ring" r="${r}" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="2" />
           <text x="0" y="${r + 13}" fill="#e2e8f0" font-size="10" text-anchor="middle" paint-order="stroke" stroke="#0d1016" stroke-width="3.5" stroke-linejoin="round">${escapeHtml(label)}</text>
