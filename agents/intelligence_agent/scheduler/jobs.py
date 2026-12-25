@@ -12,23 +12,26 @@ from agents.intelligence_agent.config.settings import Settings
 from agents.intelligence_agent.pipeline import IngestionPipeline
 
 if TYPE_CHECKING:
+    from agents.activity_forecasting_agent.engine.analyzer import ThreatActivityAnalyzer
     from agents.intelligence_agent.agent.auto_investigator import AutoInvestigator
 
 logger = logging.getLogger(__name__)
 
 
 class CollectionScheduler:
-    """Manages periodic background collection and budget-capped auto-investigation jobs."""
+    """Manages periodic background collection, budget-capped auto-investigation, and Agent 2 jobs."""
 
     def __init__(
         self,
         settings: Settings,
         pipeline: IngestionPipeline,
         auto_investigator: AutoInvestigator | None = None,
+        activity_analyzer: ThreatActivityAnalyzer | None = None,
     ) -> None:
         self.settings = settings
         self.pipeline = pipeline
         self.auto_investigator = auto_investigator
+        self.activity_analyzer = activity_analyzer
         self._scheduler = AsyncIOScheduler(timezone="Asia/Kolkata")
         self._started = False
 
@@ -68,6 +71,16 @@ class CollectionScheduler:
                 coalesce=True,
             )
 
+        if self.activity_analyzer is not None and self.settings.activity_enabled:
+            self._scheduler.add_job(
+                self._run_activity_analysis,
+                trigger=IntervalTrigger(minutes=self.settings.activity_interval_minutes),
+                id="agent2_activity_analysis",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+
         self._scheduler.start()
         self._started = True
         logger.info("CollectionScheduler started with jobs: %s", list(intervals.keys()))
@@ -91,3 +104,10 @@ class CollectionScheduler:
             return
         logger.info("Scheduled budget-capped auto-investigation check starting")
         await self.auto_investigator.run_once()
+
+    async def _run_activity_analysis(self) -> None:
+        if self.activity_analyzer is None:
+            return
+        logger.info("Scheduled Agent 2 threat correlation & activity forecasting starting")
+        await self.activity_analyzer.run()
+        await self.activity_analyzer.run_autonomous_agentic_cycle()

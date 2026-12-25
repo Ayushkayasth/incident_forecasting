@@ -120,6 +120,10 @@ class ThreatActivityForecastORM(Base):
 
     forecast_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     predicted_next_7d_count: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    predicted_lower_80: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    predicted_upper_80: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    deduped_count_7d: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    observed_baseline_days: Mapped[float] = mapped_column(Float, nullable=False, default=23.0)
     trend_label: Mapped[str] = mapped_column(String(32), nullable=False, default="stable", index=True)
     uncertainty: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     needs_agent1_investigation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -167,5 +171,80 @@ class ThreatCampaignBriefORM(Base):
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.6)
     model_used: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     tokens_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class ThreatGraphSnapshotORM(Base):
+    """Immutable historical snapshot summary stored when running as_of backtests."""
+
+    __tablename__ = "threat_graph_snapshots"
+
+    snapshot_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    node_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    edge_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cluster_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    summary_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class EntityAliasORM(Base):
+    """Approved and candidate entity aliases for cross-source canonical resolution."""
+
+    __tablename__ = "entity_aliases"
+    __table_args__ = (
+        UniqueConstraint("entity_type", "alias_name", name="uq_entity_alias_type_name"),
+    )
+
+    alias_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    alias_name: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    canonical_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="supervisor")
+    approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ActivityEscalationORM(Base):
+    """Structured link between Agent 2 uncertain surges and Agent 1 investigations."""
+
+    __tablename__ = "activity_escalations"
+    __table_args__ = (
+        Index("ix_activity_esc_entity", "entity_type", "canonical_name", "created_at"),
+    )
+
+    escalation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    canonical_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    investigation_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="escalated", index=True)
+    outcome_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ActivityBacktestRunORM(Base):
+    """Persisted look-ahead-free evaluation and calibration metrics for Agent 2."""
+
+    __tablename__ = "activity_backtest_runs"
+
+    backtest_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    as_of_dates: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    horizon_days: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
+    lookback_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
+    total_evaluated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    surge_precision: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    surge_recall: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    surge_f1: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    mae: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    rmse: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    brier_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    coverage_80pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    mean_baseline_mae: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    skill_vs_baseline: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    details: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
 

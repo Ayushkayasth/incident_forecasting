@@ -160,7 +160,13 @@
       <div id="activity-tab" class="tab-content">
         <div id="activity-stats-grid" class="stats-grid"></div>
         <div class="btn-row" style="margin-bottom:10px;align-items:center;">
-          <button id="activity-run-btn" class="btn btn-sm btn-accent" type="button">Run Correlation &amp; 7d Forecast ($0)</button>
+          <select id="activity-horizon-days" style="max-width:110px;" title="Forecast horizon">
+            <option value="7" selected>7d horizon</option>
+            <option value="14">14d horizon</option>
+            <option value="30">30d horizon</option>
+          </select>
+          <button id="activity-run-btn" class="btn btn-sm btn-accent" type="button">Run Correlation &amp; Forecast ($0)</button>
+          <button id="activity-backtest-btn" class="btn btn-sm" type="button">Run Backtest ($0)</button>
           <button id="activity-brief-btn" class="btn btn-sm btn-primary" type="button">Generate AI Hypothesis</button>
           <button id="activity-export-csv-btn" class="btn btn-sm" type="button">Download Forecast CSV</button>
           <span id="activity-last-run" class="muted" style="margin-left:auto;font-size:0.8rem;"></span>
@@ -171,6 +177,7 @@
             <option value="">All Entity Types</option>
             <option value="threat_actor">threat_actor</option>
             <option value="malware">malware</option>
+            <option value="campaign">campaign</option>
             <option value="product">product</option>
             <option value="vendor">vendor</option>
             <option value="cwe">cwe</option>
@@ -197,31 +204,41 @@
             <option value="product">product</option>
             <option value="threat_actor">threat_actor</option>
             <option value="malware">malware</option>
+            <option value="campaign">campaign</option>
             <option value="cwe">cwe</option>
             <option value="cve">cve</option>
             <option value="attack_technique">attack_technique</option>
+            <option value="ip">ip</option>
+            <option value="domain">domain</option>
+            <option value="hash">hash</option>
           </select>
-          <input id="graph-entity-name" type="text" placeholder="Explore threat graph node (e.g. microsoft, cve-2026-142748, cobalt strike)..." />
+          <input id="graph-entity-name" type="text" placeholder="Explore threat graph node (e.g. microsoft, cve-2026-142748, cobalt strike, 185.220.101.1)..." />
           <button id="graph-explore-btn" class="btn btn-sm btn-primary" type="button">Explore Graph</button>
         </div>
         <div id="graph-explorer-box" class="graph-explorer hidden"></div>
 
         <div class="split-grid" style="margin-top:12px;">
           <div>
-            <h3 class="section-subtitle">7-Day External Threat Activity Forecasts</h3>
+            <h3 class="section-subtitle">External Threat Activity Forecasts (80% Prediction Interval)</h3>
             <div id="activity-forecasts-list" class="stack-list"></div>
           </div>
           <div>
             <h3 class="section-subtitle">AI Threat Campaign Hypotheses</h3>
             <div id="activity-briefs-list" class="stack-list" style="margin-bottom:12px;"></div>
             <h3 class="section-subtitle">Campaign &amp; Pre-CVE Signal Clusters</h3>
-            <div id="activity-clusters-list" class="stack-list"></div>
+            <div id="activity-clusters-list" class="stack-list" style="margin-bottom:12px;"></div>
+            <h3 class="section-subtitle">Look-Ahead-Free Backtest &amp; Calibration</h3>
+            <div id="activity-backtests-list" class="stack-list" style="margin-bottom:12px;"></div>
+            <h3 class="section-subtitle">Entity Alias Review Inbox <span id="alias-pending-badge" class="badge">0</span></h3>
+            <div id="activity-aliases-list" class="stack-list" style="margin-bottom:12px;"></div>
+            <h3 class="section-subtitle">Agent 2 → Agent 1 Escalations</h3>
+            <div id="activity-escalations-list" class="stack-list"></div>
           </div>
         </div>
       </div>
     </section>
   </main>
 
-  <script src="/ui/static/app.js?v=20261223b"></script>
+  <script src="/ui/static/app.js?v=20261225a"></script>
 </body>
 </html>

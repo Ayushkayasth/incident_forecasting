@@ -5,7 +5,7 @@ from __future__ import annotations
 import ssl
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -74,8 +74,32 @@ def get_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
+def _ensure_additive_columns(engine: Engine) -> None:
+    """Safely add newly introduced optional columns to existing SQLite/PostgreSQL tables."""
+    migrations: list[tuple[str, str, str]] = [
+        ("threat_activity_forecasts", "predicted_lower_80", "FLOAT NOT NULL DEFAULT 0.0"),
+        ("threat_activity_forecasts", "predicted_upper_80", "FLOAT NOT NULL DEFAULT 0.0"),
+        ("threat_activity_forecasts", "deduped_count_7d", "INTEGER NOT NULL DEFAULT 0"),
+        ("threat_activity_forecasts", "observed_baseline_days", "FLOAT NOT NULL DEFAULT 23.0"),
+    ]
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    cols_by_table: dict[str, set[str]] = {}
+    with engine.begin() as conn:
+        for table_name, col_name, col_ddl in migrations:
+            if table_name not in existing_tables:
+                continue
+            if table_name not in cols_by_table:
+                cols_by_table[table_name] = {c["name"] for c in inspector.get_columns(table_name)}
+            if col_name in cols_by_table[table_name]:
+                continue
+            conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
+            cols_by_table[table_name].add(col_name)
+
+
 def init_db(engine: Engine) -> None:
-    """Create all tables if they do not exist."""
+    """Create all tables if they do not exist and apply safe additive column migrations."""
     import agents.activity_forecasting_agent.database.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _ensure_additive_columns(engine)

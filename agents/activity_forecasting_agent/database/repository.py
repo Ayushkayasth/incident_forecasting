@@ -11,19 +11,27 @@ from sqlalchemy.orm import Session
 
 from agents.activity_forecasting_agent.database.models import (
     ActivityAnalysisRunORM,
+    ActivityBacktestRunORM,
+    ActivityEscalationORM,
+    EntityAliasORM,
     ThreatActivityForecastORM,
     ThreatCampaignBriefORM,
     ThreatClusterORM,
     ThreatGraphEdgeORM,
     ThreatGraphNodeORM,
+    ThreatGraphSnapshotORM,
 )
 from agents.intelligence_agent.database.models import (
     ExtractedEntityORM,
     IntelligenceRecordORM,
     InvestigationORM,
+    RecordVersionORM,
 )
 from shared.schemas.activity import (
     ActivityAnalysisRunSummary,
+    ActivityBacktestReport,
+    ActivityEscalationSummary,
+    EntityAliasSummary,
     GraphEdgeSummary,
     GraphNodeSummary,
     NodeNeighborhoodView,
@@ -47,9 +55,18 @@ class ActivityRepository:
             session.execute(insert(model).values(rows[idx : idx + chunk_size]))
 
     def load_analysis_dataset(
-        self, *, as_of: datetime, lookback_days: int = 90
+        self,
+        *,
+        as_of: datetime,
+        lookback_days: int = 90,
+        strict_lookahead: bool = True,
     ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-        """Load look-ahead-free record projections and entities up to `as_of` in minimal SQL roundtrips."""
+        """Load look-ahead-free record projections and entities known on or before `as_of`.
+
+        When `strict_lookahead=True`, reconstructs each record's state (CVE, metrics, KEV,
+        EPSS, verification_status, entities) from the latest `RecordVersionORM` row whose
+        `observed_at <= as_of`, preventing post-`as_of` updates from leaking backwards.
+        """
         as_of_utc = to_utc(as_of)
         cutoff_utc = to_utc(as_of - timedelta(days=lookback_days))
         effective_ts = func.coalesce(
@@ -78,11 +95,93 @@ class ActivityRepository:
             )
         ).all()
 
+        if not rec_rows:
+            return [], {}
+
+        record_ids = [row.record_id for row in rec_rows]
+
+        # Fetch historical version snapshots when strict look-ahead protection is enabled
+        latest_version_by_rec: dict[str, dict[str, Any]] = {}
+        recs_with_any_version: set[str] = set()
+        chunk_size = 500
+        if strict_lookahead:
+            for idx in range(0, len(record_ids), chunk_size):
+                chunk = record_ids[idx : idx + chunk_size]
+                ver_rows = self.session.execute(
+                    select(
+                        RecordVersionORM.record_id,
+                        RecordVersionORM.version,
+                        RecordVersionORM.observed_at,
+                        RecordVersionORM.normalized_payload,
+                    ).where(RecordVersionORM.record_id.in_(chunk))
+                ).all()
+                best_ver: dict[str, tuple[int, dict[str, Any]]] = {}
+                for vrow in ver_rows:
+                    recs_with_any_version.add(vrow.record_id)
+                    v_obs = to_utc(vrow.observed_at)
+                    if v_obs is not None and v_obs <= as_of_utc:
+                        prev = best_ver.get(vrow.record_id)
+                        if prev is None or vrow.version > prev[0]:
+                            best_ver[vrow.record_id] = (vrow.version, vrow.normalized_payload or {})
+                for rid, (_ver, payload) in best_ver.items():
+                    latest_version_by_rec[rid] = payload
+
         records: list[dict[str, Any]] = []
-        record_ids: list[str] = []
+        entities_by_rec: dict[str, list[dict[str, Any]]] = {}
+        fallback_ent_rec_ids: list[str] = []
+
         for row in rec_rows:
             obs_dt = row.published_at or row.event_at or row.collected_at
             obs_ist = to_ist(obs_dt) or now_ist()
+
+            if strict_lookahead:
+                payload = latest_version_by_rec.get(row.record_id)
+                if payload is not None:
+                    vm = payload.get("vulnerability_metrics") or {}
+                    cve_id = vm.get("cve_id") or row.cve_id
+                    if not cve_id:
+                        for ent in payload.get("entities") or []:
+                            if str(ent.get("entity_type") or "").lower() == "cve":
+                                cve_id = ent.get("normalized_value") or ent.get("value")
+                                break
+                    prov = payload.get("provenance") or {}
+                    records.append(
+                        {
+                            "record_id": row.record_id,
+                            "source_name": payload.get("source_name") or row.source_name,
+                            "source_trust_tier": prov.get("source_trust_tier") or row.source_trust_tier,
+                            "intelligence_type": payload.get("intelligence_type") or row.intelligence_type,
+                            "cve_id": cve_id,
+                            "title": payload.get("title") or row.title,
+                            "observed_at": obs_ist,
+                            "verification_status": payload.get("verification_status") or row.verification_status,
+                            "confidence": float(payload.get("confidence", row.confidence) or 0.5),
+                            "vulnerability_metrics": vm,
+                        }
+                    )
+                    ents_raw = payload.get("entities") or []
+                    if ents_raw:
+                        entities_by_rec[row.record_id] = [
+                            {
+                                "entity_type": ent.get("entity_type"),
+                                "value": ent.get("value"),
+                                "normalized_value": ent.get("normalized_value"),
+                                "vendor": ent.get("vendor"),
+                                "product": ent.get("product"),
+                            }
+                            for ent in ents_raw
+                        ]
+                    continue
+
+                if row.record_id in recs_with_any_version:
+                    # Record has version history, all observed strictly after `as_of` -> exclude!
+                    continue
+
+                # Legacy row without any RecordVersionORM entry: guard on collected_at
+                coll_utc = to_utc(row.collected_at)
+                if coll_utc is not None and coll_utc > as_of_utc:
+                    continue
+
             records.append(
                 {
                     "record_id": row.record_id,
@@ -97,12 +196,10 @@ class ActivityRepository:
                     "vulnerability_metrics": row.vulnerability_metrics or {},
                 }
             )
-            record_ids.append(row.record_id)
+            fallback_ent_rec_ids.append(row.record_id)
 
-        entities_by_rec: dict[str, list[dict[str, Any]]] = {}
-        chunk_size = 500
-        for idx in range(0, len(record_ids), chunk_size):
-            chunk = record_ids[idx : idx + chunk_size]
+        for idx in range(0, len(fallback_ent_rec_ids), chunk_size):
+            chunk = fallback_ent_rec_ids[idx : idx + chunk_size]
             ent_rows = self.session.execute(
                 select(
                     ExtractedEntityORM.record_id,
@@ -125,6 +222,79 @@ class ActivityRepository:
                 )
 
         return records, entities_by_rec
+
+    def compute_observed_prior_days(self, *, as_of: datetime) -> float:
+        """Estimate effective collection coverage in [as_of - 30d, as_of - 7d) to avoid cold-start false surges."""
+        t_start = to_utc(as_of - timedelta(days=30))
+        t_end = to_utc(as_of - timedelta(days=7))
+        effective_ts = func.coalesce(
+            IntelligenceRecordORM.published_at,
+            IntelligenceRecordORM.event_at,
+            IntelligenceRecordORM.collected_at,
+        )
+        rows = self.session.execute(
+            select(effective_ts).where(effective_ts >= t_start, effective_ts < t_end)
+        ).scalars().all()
+        if not rows:
+            return 23.0
+        distinct_days = {to_ist(dt).date() for dt in rows if dt is not None and to_ist(dt) is not None}
+        # Also measure span from oldest record in the prior window to t_end
+        earliest = min((to_utc(dt) for dt in rows if dt is not None), default=t_start)
+        span_days = max(1.0, (t_end - earliest).total_seconds() / 86400.0)
+        return round(min(23.0, max(1.0, max(float(len(distinct_days)), span_days))), 2)
+
+    def get_data_time_range(self) -> tuple[datetime | None, datetime | None]:
+        """Return earliest and latest effective timestamps across intelligence records."""
+        effective_ts = func.coalesce(
+            IntelligenceRecordORM.published_at,
+            IntelligenceRecordORM.event_at,
+            IntelligenceRecordORM.collected_at,
+        )
+        row = self.session.execute(
+            select(func.min(effective_ts), func.max(effective_ts))
+        ).one()
+        return to_ist(row[0]), to_ist(row[1])
+
+    def has_live_graph(self) -> bool:
+        return bool(self.session.scalar(select(func.count(ThreatGraphNodeORM.node_id))) or 0)
+
+    def store_graph_snapshot_and_forecasts(
+        self,
+        *,
+        run_id: str,
+        as_of: datetime,
+        nodes: list[dict[str, Any]],
+        edges: list[dict[str, Any]],
+        clusters: list[dict[str, Any]],
+        forecasts: list[dict[str, Any]],
+    ) -> None:
+        """Persist a non-destructive historical snapshot without touching live graph/latest forecasts."""
+        snap = ThreatGraphSnapshotORM(
+            snapshot_id=str(uuid4()),
+            run_id=run_id,
+            as_of=to_utc(as_of),
+            node_count=len(nodes),
+            edge_count=len(edges),
+            cluster_count=len(clusters),
+            summary_payload={
+                "top_nodes": [
+                    {"entity_type": n["entity_type"], "canonical_name": n["canonical_name"], "weighted_score": n["weighted_score"]}
+                    for n in nodes[:25]
+                ],
+                "top_clusters": [
+                    {"cluster_key": c["cluster_key"], "title": c["title"], "cluster_score": c["cluster_score"]}
+                    for c in clusters[:15]
+                ],
+            },
+            created_at=to_utc(now_ist()),
+        )
+        self.session.add(snap)
+        if forecasts:
+            hist_forecasts = [{**f, "is_latest": False} for f in forecasts]
+            self._exec_insert_chunks(
+                self.session, ThreatActivityForecastORM, hist_forecasts, chunk_size=60
+            )
+        self.session.flush()
 
     def start_run(self, *, as_of: datetime, horizon_days: int) -> str:
         run_id = str(uuid4())
@@ -244,6 +414,25 @@ class ActivityRepository:
         brief_count = int(
             self.session.scalar(select(func.count(ThreatCampaignBriefORM.brief_id))) or 0
         )
+        approved_aliases = int(
+            self.session.scalar(
+                select(func.count(EntityAliasORM.alias_id)).where(EntityAliasORM.approved.is_(True))
+            )
+            or 0
+        )
+        candidate_aliases = int(
+            self.session.scalar(
+                select(func.count(EntityAliasORM.alias_id)).where(EntityAliasORM.approved.is_(False))
+            )
+            or 0
+        )
+        escalations_count = int(
+            self.session.scalar(select(func.count(ActivityEscalationORM.escalation_id))) or 0
+        )
+        backtests_count = int(
+            self.session.scalar(select(func.count(ActivityBacktestRunORM.backtest_id))) or 0
+        )
+        brief_tokens_today = self.get_daily_brief_tokens_used()
         return {
             "total_nodes": node_count,
             "total_edges": edge_count,
@@ -253,10 +442,265 @@ class ActivityRepository:
             "forecasts_by_trend": {str(k): int(v) for k, v in by_trend.items()},
             "uncertain_surges": uncertain_count,
             "ai_briefs_count": brief_count,
+            "brief_tokens_today": brief_tokens_today,
+            "approved_aliases_count": approved_aliases,
+            "candidate_aliases_count": candidate_aliases,
+            "escalations_count": escalations_count,
+            "backtests_count": backtests_count,
             "last_run": self._run_to_schema(latest_run).model_dump(mode="json")
             if latest_run
             else None,
         }
+
+    def get_daily_brief_tokens_used(self) -> int:
+        """Return total LLM tokens spent on Agent 2 campaign briefs since start of today (IST)."""
+        now = now_ist()
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        total = self.session.scalar(
+            select(func.coalesce(func.sum(ThreatCampaignBriefORM.tokens_used), 0)).where(
+                ThreatCampaignBriefORM.created_at >= to_utc(day_start)
+            )
+        )
+        return int(total or 0)
+
+    def get_approved_alias_map(self) -> dict[tuple[str, str], tuple[str, str]]:
+        """Return {(entity_type, alias_name): (canonical_name, display_name)} for approved aliases."""
+        rows = self.session.scalars(
+            select(EntityAliasORM).where(EntityAliasORM.approved.is_(True))
+        ).all()
+        return {
+            (r.entity_type.lower(), r.alias_name.lower()): (r.canonical_name.lower(), r.display_name)
+            for r in rows
+        }
+
+    def list_aliases(
+        self, *, approved_only: bool | None = None, entity_type: str | None = None, limit: int = 200
+    ) -> list[EntityAliasSummary]:
+        stmt = select(EntityAliasORM)
+        if approved_only is True:
+            stmt = stmt.where(EntityAliasORM.approved.is_(True))
+        elif approved_only is False:
+            stmt = stmt.where(EntityAliasORM.approved.is_(False))
+        if entity_type:
+            stmt = stmt.where(EntityAliasORM.entity_type == entity_type.strip().lower())
+        rows = self.session.scalars(
+            stmt.order_by(EntityAliasORM.approved.desc(), EntityAliasORM.created_at.desc()).limit(limit)
+        ).all()
+        return [self._alias_to_schema(r) for r in rows]
+
+    def upsert_alias(
+        self,
+        *,
+        entity_type: str,
+        alias_name: str,
+        canonical_name: str,
+        display_name: str | None = None,
+        source: str = "supervisor",
+        approved: bool = True,
+    ) -> EntityAliasSummary:
+        etype = entity_type.strip().lower()
+        aname = alias_name.strip().lower()
+        cname = canonical_name.strip().lower()
+        dname = (display_name or canonical_name).strip()
+        existing = self.session.scalar(
+            select(EntityAliasORM).where(
+                EntityAliasORM.entity_type == etype,
+                EntityAliasORM.alias_name == aname,
+            )
+        )
+        if existing is not None:
+            existing.canonical_name = cname[:256]
+            existing.display_name = dname[:256]
+            existing.source = source[:32]
+            existing.approved = approved
+            self.session.flush()
+            return self._alias_to_schema(existing)
+        orm = EntityAliasORM(
+            alias_id=str(uuid4()),
+            entity_type=etype[:32],
+            alias_name=aname[:256],
+            canonical_name=cname[:256],
+            display_name=dname[:256],
+            source=source[:32],
+            approved=approved,
+            created_at=to_utc(now_ist()),
+        )
+        self.session.add(orm)
+        self.session.flush()
+        return self._alias_to_schema(orm)
+
+    def review_alias(self, alias_id: str, *, approved: bool) -> EntityAliasSummary | None:
+        orm = self.session.get(EntityAliasORM, alias_id)
+        if orm is None:
+            return None
+        orm.approved = approved
+        self.session.flush()
+        return self._alias_to_schema(orm)
+
+    def save_alias_candidates(
+        self, *, entity_type: str, canonical_name: str, display_name: str, candidates: list[str]
+    ) -> int:
+        """Persist LLM-proposed aliases as unapproved candidates for human review."""
+        etype = entity_type.strip().lower()
+        cname = canonical_name.strip().lower()
+        if etype not in {"threat_actor", "malware", "vendor", "product", "campaign"}:
+            return 0
+        added = 0
+        for raw in candidates[:8]:
+            aname = str(raw).strip().lower()
+            if not aname or len(aname) < 2 or aname == cname:
+                continue
+            existing = self.session.scalar(
+                select(EntityAliasORM).where(
+                    EntityAliasORM.entity_type == etype,
+                    EntityAliasORM.alias_name == aname,
+                )
+            )
+            if existing is not None:
+                continue
+            self.session.add(
+                EntityAliasORM(
+                    alias_id=str(uuid4()),
+                    entity_type=etype[:32],
+                    alias_name=aname[:256],
+                    canonical_name=cname[:256],
+                    display_name=display_name[:256],
+                    source="llm_candidate",
+                    approved=False,
+                    created_at=to_utc(now_ist()),
+                )
+            )
+            added += 1
+        if added:
+            self.session.flush()
+        return added
+
+    def record_escalation(
+        self,
+        *,
+        run_id: str | None,
+        entity_type: str,
+        canonical_name: str,
+        investigation_id: str,
+        status: str = "escalated",
+        outcome_summary: str = "",
+    ) -> ActivityEscalationSummary:
+        orm = ActivityEscalationORM(
+            escalation_id=str(uuid4()),
+            run_id=run_id,
+            entity_type=entity_type.strip().lower()[:32],
+            canonical_name=canonical_name.strip().lower()[:256],
+            investigation_id=investigation_id,
+            status=status[:32],
+            outcome_summary=outcome_summary,
+            created_at=to_utc(now_ist()),
+            updated_at=to_utc(now_ist()),
+        )
+        self.session.add(orm)
+        self.session.flush()
+        return self._escalation_to_schema(orm)
+
+    def sync_escalation_outcomes(self) -> int:
+        """Pull Agent 1 investigation statuses & supervisor decisions into ActivityEscalationORM."""
+        open_rows = self.session.scalars(
+            select(ActivityEscalationORM).where(
+                ActivityEscalationORM.status.in_(["escalated", "needs_review", "pending"])
+            )
+        ).all()
+        if not open_rows:
+            return 0
+        inv_ids = [r.investigation_id for r in open_rows]
+        inv_map = {
+            inv.investigation_id: inv
+            for inv in self.session.scalars(
+                select(InvestigationORM).where(InvestigationORM.investigation_id.in_(inv_ids))
+            ).all()
+        }
+        updated = 0
+        for row in open_rows:
+            inv = inv_map.get(row.investigation_id)
+            if inv is None:
+                continue
+            new_status = row.status
+            summary = row.outcome_summary
+            if inv.status == "rejected":
+                new_status = "rejected"
+                summary = (inv.supervisor_notes or inv.summary or "Rejected by supervisor")[:500]
+            elif inv.status in {"approved", "completed"}:
+                new_status = "resolved"
+                summary = (inv.summary or "Verified by Agent 1")[:500]
+            elif inv.status == "failed":
+                new_status = "failed"
+                summary = (inv.error_message or "Investigation failed")[:500]
+            if new_status != row.status or summary != row.outcome_summary:
+                row.status = new_status
+                row.outcome_summary = summary
+                row.updated_at = to_utc(now_ist())
+                updated += 1
+        if updated:
+            self.session.flush()
+        return updated
+
+    def get_entity_feedback_map(
+        self, *, as_of: datetime, lookback_days: int = 14
+    ) -> dict[tuple[str, str], str]:
+        """Return latest Agent 1 supervisor outcome ('resolved'|'rejected') per entity."""
+        cutoff = to_utc(as_of - timedelta(days=lookback_days))
+        as_of_utc = to_utc(as_of)
+        rows = self.session.scalars(
+            select(ActivityEscalationORM)
+            .where(
+                ActivityEscalationORM.status.in_(["resolved", "rejected"]),
+                ActivityEscalationORM.created_at >= cutoff,
+                ActivityEscalationORM.created_at <= as_of_utc,
+            )
+            .order_by(ActivityEscalationORM.created_at.desc())
+        ).all()
+        out: dict[tuple[str, str], str] = {}
+        for r in rows:
+            key = (r.entity_type.lower(), r.canonical_name.lower())
+            if key not in out:
+                out[key] = r.status
+        return out
+
+    def list_escalations(self, *, limit: int = 50) -> list[ActivityEscalationSummary]:
+        rows = self.session.scalars(
+            select(ActivityEscalationORM)
+            .order_by(ActivityEscalationORM.created_at.desc())
+            .limit(limit)
+        ).all()
+        return [self._escalation_to_schema(r) for r in rows]
+
+    def save_backtest_report(self, report: ActivityBacktestReport) -> ActivityBacktestReport:
+        orm = ActivityBacktestRunORM(
+            backtest_id=report.backtest_id,
+            as_of_dates=[to_utc(dt).isoformat() for dt in report.as_of_dates],
+            horizon_days=report.horizon_days,
+            lookback_days=report.lookback_days,
+            total_evaluated=report.total_evaluated,
+            surge_precision=report.surge_precision,
+            surge_recall=report.surge_recall,
+            surge_f1=report.surge_f1,
+            mae=report.mae,
+            rmse=report.rmse,
+            brier_score=report.brier_score,
+            coverage_80pct=report.coverage_80pct,
+            mean_baseline_mae=report.mean_baseline_mae,
+            skill_vs_baseline=report.skill_vs_baseline,
+            details=report.per_cutoff,
+            created_at=to_utc(report.created_at),
+        )
+        self.session.add(orm)
+        self.session.flush()
+        return self._backtest_to_schema(orm)
+
+    def list_backtest_reports(self, *, limit: int = 20) -> list[ActivityBacktestReport]:
+        rows = self.session.scalars(
+            select(ActivityBacktestRunORM)
+            .order_by(ActivityBacktestRunORM.created_at.desc())
+            .limit(limit)
+        ).all()
+        return [self._backtest_to_schema(r) for r in rows]
 
     def get_recent_brief(
         self, target_key: str, *, max_age_hours: int = 24
@@ -300,16 +744,26 @@ class ActivityRepository:
         return [self._brief_to_schema(r) for r in rows]
 
     def find_next_uncertain_surge(self, *, lookback_hours: int = 24) -> ThreatActivityForecast | None:
-        """Pick the highest-scoring uncertain surge not already escalated to Agent 1 in the last 24h."""
+        """Pick the highest-scoring uncertain surge not already escalated to Agent 1 in the last `lookback_hours`."""
         candidates, _ = self.list_forecasts(needs_investigation_only=True, limit=25)
         if not candidates:
             return None
         cutoff = to_utc(now_ist() - timedelta(hours=lookback_hours))
+        # Structured lookup first
+        esc_rows = self.session.execute(
+            select(ActivityEscalationORM.entity_type, ActivityEscalationORM.canonical_name).where(
+                ActivityEscalationORM.created_at >= cutoff
+            )
+        ).all()
+        recent_structured = {(r[0].lower(), r[1].lower()) for r in esc_rows}
+        # Legacy fallback for investigations created before ActivityEscalationORM existed
         recent_goals = self.session.scalars(
             select(InvestigationORM.goal).where(InvestigationORM.created_at >= cutoff)
         ).all()
         recent_blob = "\n".join(recent_goals).lower()
         for cand in candidates:
+            if (cand.entity_type.lower(), cand.canonical_name.lower()) in recent_structured:
+                continue
             marker = f"{cand.entity_type} '{cand.canonical_name}'".lower()
             if marker not in recent_blob:
                 return cand
@@ -381,17 +835,28 @@ class ActivityRepository:
         self, entity_type: str, canonical_name: str, *, limit: int = 30
     ) -> NodeNeighborhoodView | None:
         norm_type = entity_type.strip().lower()
-        norm_name = canonical_name.strip().lower()
-        center = self.session.scalar(
-            select(ThreatGraphNodeORM).where(
+        raw_name = canonical_name.strip()
+        norm_name = raw_name.lower()
+        # Deterministic exact lookup first (canonical_name) to avoid wildcard/duplicate collisions
+        center = self.session.scalars(
+            select(ThreatGraphNodeORM)
+            .where(
                 ThreatGraphNodeORM.entity_type == norm_type,
-                or_(
-                    ThreatGraphNodeORM.canonical_name == norm_name,
-                    ThreatGraphNodeORM.canonical_name == canonical_name.strip().upper(),
-                    ThreatGraphNodeORM.display_name.ilike(canonical_name.strip()),
-                ),
+                ThreatGraphNodeORM.canonical_name.in_([norm_name, raw_name.upper()]),
             )
-        )
+            .order_by(ThreatGraphNodeORM.weighted_score.desc())
+            .limit(1)
+        ).first()
+        if center is None:
+            center = self.session.scalars(
+                select(ThreatGraphNodeORM)
+                .where(
+                    ThreatGraphNodeORM.entity_type == norm_type,
+                    func.lower(ThreatGraphNodeORM.display_name) == norm_name,
+                )
+                .order_by(ThreatGraphNodeORM.weighted_score.desc())
+                .limit(1)
+            ).first()
         if center is None:
             return None
 
@@ -539,6 +1004,10 @@ class ActivityRepository:
             graph_centrality=orm.graph_centrality,
             forecast_score=orm.forecast_score,
             predicted_next_7d_count=orm.predicted_next_7d_count,
+            predicted_lower_80=float(getattr(orm, "predicted_lower_80", 0.0) or 0.0),
+            predicted_upper_80=float(getattr(orm, "predicted_upper_80", 0.0) or 0.0),
+            deduped_count_7d=int(getattr(orm, "deduped_count_7d", 0) or 0),
+            observed_baseline_days=float(getattr(orm, "observed_baseline_days", 23.0) or 23.0),
             trend_label=ThreatTrendLabel(orm.trend_label),
             uncertainty=orm.uncertainty,
             needs_agent1_investigation=orm.needs_agent1_investigation,
@@ -579,5 +1048,59 @@ class ActivityRepository:
             confidence=orm.confidence,
             model_used=orm.model_used,
             tokens_used=orm.tokens_used,
+            created_at=to_ist(orm.created_at) or now_ist(),
+        )
+
+    @staticmethod
+    def _alias_to_schema(orm: EntityAliasORM) -> EntityAliasSummary:
+        return EntityAliasSummary(
+            alias_id=orm.alias_id,
+            entity_type=orm.entity_type,
+            alias_name=orm.alias_name,
+            canonical_name=orm.canonical_name,
+            display_name=orm.display_name,
+            source=orm.source,
+            approved=orm.approved,
+            created_at=to_ist(orm.created_at) or now_ist(),
+        )
+
+    @staticmethod
+    def _escalation_to_schema(orm: ActivityEscalationORM) -> ActivityEscalationSummary:
+        return ActivityEscalationSummary(
+            escalation_id=orm.escalation_id,
+            run_id=orm.run_id,
+            entity_type=orm.entity_type,
+            canonical_name=orm.canonical_name,
+            investigation_id=orm.investigation_id,
+            status=orm.status,
+            outcome_summary=orm.outcome_summary,
+            created_at=to_ist(orm.created_at) or now_ist(),
+            updated_at=to_ist(orm.updated_at),
+        )
+
+    @staticmethod
+    def _backtest_to_schema(orm: ActivityBacktestRunORM) -> ActivityBacktestReport:
+        parsed_dates: list[datetime] = []
+        for raw in orm.as_of_dates or []:
+            try:
+                parsed_dates.append(to_ist(datetime.fromisoformat(str(raw))) or now_ist())
+            except ValueError:
+                continue
+        return ActivityBacktestReport(
+            backtest_id=orm.backtest_id,
+            as_of_dates=parsed_dates,
+            horizon_days=orm.horizon_days,
+            lookback_days=orm.lookback_days,
+            total_evaluated=orm.total_evaluated,
+            surge_precision=orm.surge_precision,
+            surge_recall=orm.surge_recall,
+            surge_f1=orm.surge_f1,
+            mae=orm.mae,
+            rmse=orm.rmse,
+            brier_score=orm.brier_score,
+            coverage_80pct=orm.coverage_80pct,
+            mean_baseline_mae=orm.mean_baseline_mae,
+            skill_vs_baseline=orm.skill_vs_baseline,
+            per_cutoff=list(orm.details or []),
             created_at=to_ist(orm.created_at) or now_ist(),
         )

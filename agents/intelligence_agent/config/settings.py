@@ -104,6 +104,23 @@ class Settings(BaseSettings):
     agent_webpage_max_chars: int = Field(default=8000, ge=500, le=30000)
     agent_webpage_max_bytes: int = Field(default=1_500_000, ge=10_000, le=10_000_000)
 
+    # Agent 2: Threat Correlation & External Activity Forecasting
+    activity_enabled: bool = True
+    activity_interval_minutes: int = Field(default=60, ge=5)
+    activity_default_lookback_days: int = Field(default=90, ge=14, le=365)
+    activity_max_graph_nodes: int = Field(default=2500, ge=100, le=20000)
+    activity_max_graph_edges: int = Field(default=5000, ge=100, le=50000)
+    activity_max_clusters: int = Field(default=100, ge=10, le=1000)
+    activity_max_forecasts_per_run: int = Field(default=500, ge=10, le=5000)
+    activity_brief_cache_hours: int = Field(default=24, ge=1, le=168)
+    activity_edge_decay_half_life_days: float = Field(default=21.0, gt=0.0, le=365.0)
+    activity_enable_ioc_nodes: bool = True
+    activity_max_iocs_per_record: int = Field(default=6, ge=0, le=30)
+    activity_surge_z_threshold: float = Field(default=2.0, gt=0.0, le=10.0)
+    activity_surge_velocity_threshold: float = Field(default=2.2, gt=1.0, le=20.0)
+    activity_surge_score_threshold: float = Field(default=0.52, ge=0.0, le=1.0)
+    activity_overdispersion: float = Field(default=0.08, ge=0.0, le=2.0)
+
     @field_validator("database_url", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: Any) -> str:

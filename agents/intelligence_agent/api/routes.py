@@ -516,10 +516,13 @@ def create_app(
 
     active_auto_investigator = AutoInvestigator(cfg, session_factory, active_investigator)
     active_activity_analyzer = ThreatActivityAnalyzer(
-        session_factory, investigator=active_investigator
+        session_factory, investigator=active_investigator, settings=cfg
     )
     scheduler = CollectionScheduler(
-        cfg, active_pipeline, auto_investigator=active_auto_investigator
+        cfg,
+        active_pipeline,
+        auto_investigator=active_auto_investigator,
+        activity_analyzer=active_activity_analyzer,
     )
 
     @asynccontextmanager

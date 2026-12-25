@@ -94,6 +94,10 @@ class ThreatActivityForecast(BaseModel):
     graph_centrality: float = 0.0
     forecast_score: float = 0.0
     predicted_next_7d_count: float = 0.0
+    predicted_lower_80: float = 0.0
+    predicted_upper_80: float = 0.0
+    deduped_count_7d: int = 0
+    observed_baseline_days: float = 23.0
     trend_label: ThreatTrendLabel = ThreatTrendLabel.STABLE
     uncertainty: float = 0.0
     needs_agent1_investigation: bool = False
@@ -117,6 +121,8 @@ class ActivityAnalysisRunSummary(BaseModel):
     elevated_count: int = 0
     duration_seconds: float = 0.0
     error_message: str | None = None
+    persisted_to_live_graph: bool = True
+    strict_lookahead: bool = True
 
 
 class UncertaintyEscalationRequest(BaseModel):
@@ -143,4 +149,65 @@ class CampaignBriefRequest(BaseModel):
     cluster_key: str | None = None
     entity_type: str | None = None
     canonical_name: str | None = None
+
+
+class EntityAliasSummary(BaseModel):
+    alias_id: str
+    entity_type: str
+    alias_name: str
+    canonical_name: str
+    display_name: str
+    source: str = "supervisor"
+    approved: bool = False
+    created_at: datetime
+
+
+class EntityAliasCreateRequest(BaseModel):
+    entity_type: str
+    alias_name: str
+    canonical_name: str
+    display_name: str | None = None
+    approved: bool = True
+
+
+class EntityAliasReviewRequest(BaseModel):
+    approved: bool
+
+
+class ActivityEscalationSummary(BaseModel):
+    escalation_id: str
+    run_id: str | None = None
+    entity_type: str
+    canonical_name: str
+    investigation_id: str
+    status: str = "escalated"
+    outcome_summary: str = ""
+    created_at: datetime
+    updated_at: datetime | None = None
+
+
+class ActivityBacktestRequest(BaseModel):
+    as_of_dates: list[datetime] | None = None
+    horizon_days: int = Field(default=7, ge=1, le=30)
+    lookback_days: int = Field(default=90, ge=14, le=365)
+    max_cutoffs: int = Field(default=4, ge=1, le=12)
+
+
+class ActivityBacktestReport(BaseModel):
+    backtest_id: str
+    as_of_dates: list[datetime] = Field(default_factory=list)
+    horizon_days: int = 7
+    lookback_days: int = 90
+    total_evaluated: int = 0
+    surge_precision: float = 0.0
+    surge_recall: float = 0.0
+    surge_f1: float = 0.0
+    mae: float = 0.0
+    rmse: float = 0.0
+    brier_score: float = 0.0
+    coverage_80pct: float = 0.0
+    mean_baseline_mae: float = 0.0
+    skill_vs_baseline: float = 0.0
+    per_cutoff: list[dict[str, float | int | str]] = Field(default_factory=list)
+    created_at: datetime
 

@@ -58,13 +58,13 @@ def build_default_agent_registry() -> list[AgentDescriptor]:
             layer="correlation",
             status="online",
             endpoint_prefix="/api/v1/activity",
-            health_url="/api/v1/activity/summary",
+            health_url="/api/v1/activity/health",
             feeds_into=["vuln_forecasting_agent", "zeroday_risk_agent", "relevance_agent"],
             capabilities=[
-                "Cross-source entity resolution & temporal threat knowledge graph",
-                "Multi-source campaign & pre-CVE signal clustering",
-                "7-day statistical surge forecasting (Poisson Z-score, trend slope, graph centrality)",
-                "Uncertainty-driven verification feedback to Agent 1",
+                "Cross-source entity/alias resolution & temporal IOC threat graph",
+                "Community-based campaign & pre-CVE signal clustering",
+                "Horizon-aware statistical surge forecasting (quasi-Poisson Z, PageRank, 80% intervals)",
+                "Look-ahead-free historical backtesting & Agent 1 closed-loop feedback",
             ],
         ),
         AgentDescriptor(

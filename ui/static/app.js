@@ -641,11 +641,12 @@ function setupEvents() {
   document.getElementById("activity-run-btn").addEventListener("click", async () => {
     const btn = document.getElementById("activity-run-btn");
     const fb = document.getElementById("activity-feedback");
+    const horizonDays = document.getElementById("activity-horizon-days")?.value || "7";
     btn.disabled = true;
     fb.classList.remove("hidden");
-    fb.textContent = "Correlating threat graph and computing 7-day activity forecasts...";
+    fb.textContent = `Correlating threat graph and computing ${horizonDays}d activity forecasts...`;
     try {
-      const res = await fetchJson("/api/v1/activity/run", { method: "POST" });
+      const res = await fetchJson(`/api/v1/activity/run?horizon_days=${encodeURIComponent(horizonDays)}`, { method: "POST" });
       fb.textContent =
         `Done in ${res.duration_seconds}s: ${res.records_analyzed} records -> ` +
         `${res.nodes_upserted} nodes, ${res.edges_upserted} edges, ${res.clusters_detected} clusters, ` +
@@ -657,6 +658,33 @@ function setupEvents() {
       btn.disabled = false;
     }
   });
+
+  const btBtn = document.getElementById("activity-backtest-btn");
+  if (btBtn) {
+    btBtn.addEventListener("click", async () => {
+      const fb = document.getElementById("activity-feedback");
+      const horizonDays = parseInt(document.getElementById("activity-horizon-days")?.value || "7", 10);
+      btBtn.disabled = true;
+      fb.classList.remove("hidden");
+      fb.textContent = `Running look-ahead-free historical backtest (${horizonDays}d horizon, non-destructive)...`;
+      try {
+        const rep = await fetchJson("/api/v1/activity/backtest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ horizon_days: horizonDays, max_cutoffs: 4 }),
+        });
+        fb.textContent =
+          `Backtest complete: ${rep.total_evaluated} evaluated across ${rep.as_of_dates.length} cutoff(s) · ` +
+          `MAE ${rep.mae.toFixed(2)} (skill ${(rep.skill_vs_baseline * 100).toFixed(1)}%) · ` +
+          `80% cov ${(rep.coverage_80pct * 100).toFixed(0)}% · Surge F1 ${(rep.surge_f1 * 100).toFixed(1)}% · Brier ${rep.brier_score.toFixed(3)}.`;
+        await loadActivityDashboard();
+      } catch (err) {
+        fb.textContent = `Backtest error: ${err.message}`;
+      } finally {
+        btBtn.disabled = false;
+      }
+    });
+  }
 
   document.getElementById("activity-brief-btn").addEventListener("click", async () => {
     const btn = document.getElementById("activity-brief-btn");
@@ -765,11 +793,16 @@ function mountInteractiveGraph(wrapEl, view) {
   const typeColor = {
     threat_actor: "#ef4444",
     malware: "#f59e0b",
+    campaign: "#fb7185",
     cve: "#60a5fa",
     product: "#34d399",
     vendor: "#22d3ee",
     cwe: "#a78bfa",
     attack_technique: "#f472b6",
+    ip: "#fb923c",
+    domain: "#facc15",
+    hash: "#94a3b8",
+    url: "#a3e635",
   };
 
   const edgesHtml = edges
@@ -1139,11 +1172,15 @@ async function loadGraphNode(entityType, name) {
       <div class="graph-legend">
         <span><i class="legend-dot" style="background:#ef4444;"></i>threat_actor</span>
         <span><i class="legend-dot" style="background:#f59e0b;"></i>malware</span>
+        <span><i class="legend-dot" style="background:#fb7185;"></i>campaign</span>
         <span><i class="legend-dot" style="background:#60a5fa;"></i>cve</span>
         <span><i class="legend-dot" style="background:#34d399;"></i>product</span>
         <span><i class="legend-dot" style="background:#22d3ee;"></i>vendor</span>
         <span><i class="legend-dot" style="background:#a78bfa;"></i>cwe</span>
         <span><i class="legend-dot" style="background:#f472b6;"></i>attack_technique</span>
+        <span><i class="legend-dot" style="background:#fb923c;"></i>ip</span>
+        <span><i class="legend-dot" style="background:#facc15;"></i>domain</span>
+        <span><i class="legend-dot" style="background:#94a3b8;"></i>hash</span>
         <span class="muted" style="margin-left:auto;">Click node to jump · Drag nodes or canvas to explore</span>
       </div>
       ${cvePills ? `<div class="btn-row" style="margin-top:6px;margin-bottom:6px;">${cvePills}</div>` : ""}
@@ -1174,8 +1211,13 @@ async function loadActivityDashboard() {
       ["Graph Edges", summary.total_edges ?? 0],
       ["Campaign Clusters", summary.total_clusters ?? 0],
       ["Pre-CVE Clusters", summary.pre_cve_clusters ?? 0],
-      ["Surges (7d)", trends.surge ?? 0],
-      ["Elevated (7d)", trends.elevated ?? 0],
+      ["Surges", trends.surge ?? 0],
+      ["Elevated", trends.elevated ?? 0],
+      ["Approved Aliases", summary.approved_aliases_count ?? 0],
+      ["Pending Aliases", summary.candidate_aliases_count ?? 0],
+      ["Escalations", summary.escalations_count ?? 0],
+      ["Backtests", summary.backtests_count ?? 0],
+      ["Brief Tok (Today)", summary.brief_tokens_today ?? 0],
     ]
       .map(
         ([label, val]) => `
@@ -1197,11 +1239,18 @@ async function loadActivityDashboard() {
     if (q) params.set("search", q);
     if (uncOnly) params.set("needs_investigation_only", "true");
 
-    const [forecastPage, clusters, briefs] = await Promise.all([
+    const [forecastPage, clusters, briefs, backtests, aliases, escalations] = await Promise.all([
       fetchJson(`/api/v1/activity/forecasts?${params.toString()}`),
       fetchJson("/api/v1/activity/clusters?limit=15"),
       fetchJson("/api/v1/activity/briefs?limit=10"),
+      fetchJson("/api/v1/activity/backtests?limit=5"),
+      fetchJson("/api/v1/activity/aliases?limit=50"),
+      fetchJson("/api/v1/activity/escalations?limit=15"),
     ]);
+
+    const pendingAliasCount = aliases.filter((a) => !a.approved).length;
+    const aliasBadge = document.getElementById("alias-pending-badge");
+    if (aliasBadge) aliasBadge.textContent = String(pendingAliasCount);
 
     const bList = document.getElementById("activity-briefs-list");
     if (!briefs.length) {
@@ -1237,6 +1286,17 @@ async function loadActivityDashboard() {
           const escalateBtn = f.needs_agent1_investigation
             ? `<button class="btn btn-sm btn-accent" data-escalate-type="${escapeHtml(f.entity_type)}" data-escalate-name="${escapeHtml(f.canonical_name)}" type="button">Ask Agent 1 to Verify</button>`
             : "";
+          const horizon = f.horizon_days || 7;
+          const lo = (f.predicted_lower_80 ?? 0).toFixed(1);
+          const hi = (f.predicted_upper_80 ?? 0).toFixed(1);
+          const dedupPart =
+            f.deduped_count_7d && f.deduped_count_7d < f.count_7d
+              ? ` (${f.deduped_count_7d} unique)`
+              : "";
+          const baseDaysPart =
+            f.observed_baseline_days && f.observed_baseline_days < 20
+              ? ` · Base: <code>${f.observed_baseline_days.toFixed(0)}d</code>`
+              : "";
           return `
             <div class="item-card">
               <div class="item-header">
@@ -1246,13 +1306,13 @@ async function loadActivityDashboard() {
                 </div>
                 <div>
                   <span class="pill ${statusPillClass(f.trend_label)}">${escapeHtml(f.trend_label)} (${pct}%)</span>
-                  <span class="pill">next 7d ~${f.predicted_next_7d_count.toFixed(1)}</span>
+                  <span class="pill">next ${horizon}d ~${f.predicted_next_7d_count.toFixed(1)} [${lo}–${hi}]</span>
                 </div>
               </div>
               <div class="score-bar"><div class="score-fill ${escapeHtml(f.trend_label)}" style="width:${pct}%;"></div></div>
               <div class="muted">${escapeHtml(f.rationale)}</div>
               <div class="muted" style="margin-top:4px;">
-                7d: <code>${f.count_7d}</code> · 30d: <code>${f.count_30d}</code> · Z: <code>${f.poisson_z_score.toFixed(2)}</code> · Vel: <code>${f.velocity_ratio.toFixed(2)}x</code> · Unc: <code>${Math.round(f.uncertainty * 100)}%</code>
+                7d: <code>${f.count_7d}${dedupPart}</code> · 30d: <code>${f.count_30d}</code> · Z: <code>${f.poisson_z_score.toFixed(2)}</code> · Vel: <code>${f.velocity_ratio.toFixed(2)}x</code> · Unc: <code>${Math.round(f.uncertainty * 100)}%</code>${baseDaysPart}
               </div>
               <div class="btn-row" style="margin-top:8px;">
                 <button class="btn btn-sm" data-view-graph-type="${escapeHtml(f.entity_type)}" data-view-graph-name="${escapeHtml(f.canonical_name)}" type="button">View Graph</button>
@@ -1331,6 +1391,109 @@ async function loadActivityDashboard() {
           loadGraphNode(btn.dataset.clusterGraphType, btn.dataset.clusterGraphName);
         });
       });
+    }
+
+    const btList = document.getElementById("activity-backtests-list");
+    if (btList) {
+      if (!backtests.length) {
+        btList.innerHTML = `<div class="muted">No backtests run yet — click "Run Backtest ($0)" to evaluate calibration.</div>`;
+      } else {
+        btList.innerHTML = backtests
+          .map(
+            (r) => `
+            <div class="item-card">
+              <div class="item-header">
+                <strong>${r.horizon_days}d Backtest (${r.as_of_dates.length} cutoff${r.as_of_dates.length === 1 ? "" : "s"})</strong>
+                <span class="pill pill-info">${r.total_evaluated} eval</span>
+              </div>
+              <div class="muted">
+                MAE: <code>${r.mae.toFixed(2)}</code> (base <code>${r.mean_baseline_mae.toFixed(2)}</code>, skill <code>${(r.skill_vs_baseline * 100).toFixed(1)}%</code>) · RMSE: <code>${r.rmse.toFixed(2)}</code>
+              </div>
+              <div class="muted" style="margin-top:3px;">
+                80% Cov: <code>${(r.coverage_80pct * 100).toFixed(1)}%</code> · Surge P/R/F1: <code>${(r.surge_precision * 100).toFixed(0)}%/${(r.surge_recall * 100).toFixed(0)}%/${(r.surge_f1 * 100).toFixed(0)}%</code> · Brier: <code>${r.brier_score.toFixed(3)}</code>
+              </div>
+              <div class="muted" style="margin-top:3px;">Run: <code>${escapeHtml(formatDateLabel(r.created_at))}</code></div>
+            </div>
+          `
+          )
+          .join("");
+      }
+    }
+
+    const alList = document.getElementById("activity-aliases-list");
+    if (alList) {
+      if (!aliases.length) {
+        alList.innerHTML = `<div class="muted">No pending or custom aliases yet. LLM campaign briefs will propose candidates here.</div>`;
+      } else {
+        alList.innerHTML = aliases
+          .slice(0, 12)
+          .map(
+            (a) => `
+            <div class="item-card">
+              <div class="item-header">
+                <div>
+                  <code>${escapeHtml(a.alias_name)}</code> → <strong>${escapeHtml(a.display_name)}</strong>
+                  <span class="pill">${escapeHtml(a.entity_type)}</span>
+                </div>
+                <span class="pill ${a.approved ? "pill-ok" : "pill-warn"}">${a.approved ? "approved" : "pending"}</span>
+              </div>
+              <div class="muted">Source: <code>${escapeHtml(a.source)}</code></div>
+              ${
+                !a.approved
+                  ? `<div class="btn-row" style="margin-top:6px;">
+                      <button class="btn btn-sm btn-primary" data-alias-id="${escapeHtml(a.alias_id)}" data-alias-approve="true" type="button">Approve</button>
+                      <button class="btn btn-sm" data-alias-id="${escapeHtml(a.alias_id)}" data-alias-approve="false" type="button">Keep Pending</button>
+                    </div>`
+                  : ""
+              }
+            </div>
+          `
+          )
+          .join("");
+
+        alList.querySelectorAll("button[data-alias-id]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              await fetchJson(`/api/v1/activity/aliases/${encodeURIComponent(btn.dataset.aliasId)}/review`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ approved: btn.dataset.aliasApprove === "true" }),
+              });
+              await loadActivityDashboard();
+            } catch (err) {
+              alert(`Alias review failed: ${err.message}`);
+            } finally {
+              btn.disabled = false;
+            }
+          });
+        });
+      }
+    }
+
+    const escList = document.getElementById("activity-escalations-list");
+    if (escList) {
+      if (!escalations.length) {
+        escList.innerHTML = `<div class="muted">No structured escalations recorded yet.</div>`;
+      } else {
+        escList.innerHTML = escalations
+          .map(
+            (e) => `
+            <div class="item-card">
+              <div class="item-header">
+                <div>
+                  <strong>${escapeHtml(e.canonical_name)}</strong>
+                  <span class="pill">${escapeHtml(e.entity_type)}</span>
+                </div>
+                <span class="pill ${statusPillClass(e.status)}">${escapeHtml(e.status)}</span>
+              </div>
+              ${e.outcome_summary ? `<div class="muted">${escapeHtml(e.outcome_summary.slice(0, 180))}</div>` : ""}
+              <div class="muted" style="margin-top:3px;">Inv: <code>${escapeHtml(e.investigation_id.slice(0, 8))}</code> · ${escapeHtml(formatDateLabel(e.created_at))}</div>
+            </div>
+          `
+          )
+          .join("");
+      }
     }
 
     // Auto-preview a graph node on first load so the SVG explorer is immediately visible
