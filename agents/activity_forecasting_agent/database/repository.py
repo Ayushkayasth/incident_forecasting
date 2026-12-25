@@ -107,24 +107,40 @@ class ActivityRepository:
         if strict_lookahead:
             for idx in range(0, len(record_ids), chunk_size):
                 chunk = record_ids[idx : idx + chunk_size]
+                # 1. Identify records that have any version history (no JSON fetched!)
+                has_ver_rows = self.session.execute(
+                    select(RecordVersionORM.record_id)
+                    .where(RecordVersionORM.record_id.in_(chunk))
+                    .distinct()
+                ).scalars().all()
+                recs_with_any_version.update(has_ver_rows)
+                if not has_ver_rows:
+                    continue
+                # 2. Compute MAX(version) <= as_of in SQL, then fetch only that single JSON payload per record
+                max_ver_subq = (
+                    select(
+                        RecordVersionORM.record_id.label("rid"),
+                        func.max(RecordVersionORM.version).label("max_ver"),
+                    )
+                    .where(
+                        RecordVersionORM.record_id.in_(has_ver_rows),
+                        RecordVersionORM.observed_at <= as_of_utc,
+                    )
+                    .group_by(RecordVersionORM.record_id)
+                    .subquery()
+                )
                 ver_rows = self.session.execute(
                     select(
                         RecordVersionORM.record_id,
-                        RecordVersionORM.version,
-                        RecordVersionORM.observed_at,
                         RecordVersionORM.normalized_payload,
-                    ).where(RecordVersionORM.record_id.in_(chunk))
+                    ).join(
+                        max_ver_subq,
+                        (RecordVersionORM.record_id == max_ver_subq.c.rid)
+                        & (RecordVersionORM.version == max_ver_subq.c.max_ver),
+                    )
                 ).all()
-                best_ver: dict[str, tuple[int, dict[str, Any]]] = {}
                 for vrow in ver_rows:
-                    recs_with_any_version.add(vrow.record_id)
-                    v_obs = to_utc(vrow.observed_at)
-                    if v_obs is not None and v_obs <= as_of_utc:
-                        prev = best_ver.get(vrow.record_id)
-                        if prev is None or vrow.version > prev[0]:
-                            best_ver[vrow.record_id] = (vrow.version, vrow.normalized_payload or {})
-                for rid, (_ver, payload) in best_ver.items():
-                    latest_version_by_rec[rid] = payload
+                    latest_version_by_rec[vrow.record_id] = vrow.normalized_payload or {}
 
         records: list[dict[str, Any]] = []
         entities_by_rec: dict[str, list[dict[str, Any]]] = {}
@@ -224,7 +240,7 @@ class ActivityRepository:
         return records, entities_by_rec
 
     def compute_observed_prior_days(self, *, as_of: datetime) -> float:
-        """Estimate effective collection coverage in [as_of - 30d, as_of - 7d) to avoid cold-start false surges."""
+        """Estimate effective collection coverage in [as_of - 30d, as_of - 7d) via SQL aggregation (1 row)."""
         t_start = to_utc(as_of - timedelta(days=30))
         t_end = to_utc(as_of - timedelta(days=7))
         effective_ts = func.coalesce(
@@ -232,16 +248,31 @@ class ActivityRepository:
             IntelligenceRecordORM.event_at,
             IntelligenceRecordORM.collected_at,
         )
-        rows = self.session.execute(
-            select(effective_ts).where(effective_ts >= t_start, effective_ts < t_end)
-        ).scalars().all()
-        if not rows:
+        row = self.session.execute(
+            select(
+                func.min(effective_ts),
+                func.count(func.distinct(func.date(effective_ts))),
+            ).where(effective_ts >= t_start, effective_ts < t_end)
+        ).one()
+        earliest_raw, distinct_days = row[0], int(row[1] or 0)
+        if earliest_raw is None:
             return 23.0
-        distinct_days = {to_ist(dt).date() for dt in rows if dt is not None and to_ist(dt) is not None}
-        # Also measure span from oldest record in the prior window to t_end
-        earliest = min((to_utc(dt) for dt in rows if dt is not None), default=t_start)
+        earliest = to_utc(earliest_raw)
         span_days = max(1.0, (t_end - earliest).total_seconds() / 86400.0)
-        return round(min(23.0, max(1.0, max(float(len(distinct_days)), span_days))), 2)
+        return round(min(23.0, max(1.0, max(float(distinct_days), span_days))), 2)
+
+    def get_last_succeeded_run_age_minutes(self) -> float | None:
+        """Return minutes since the last succeeded Agent 2 run, or None if none exist."""
+        last_completed = self.session.scalar(
+            select(ActivityAnalysisRunORM.completed_at)
+            .where(ActivityAnalysisRunORM.status == "succeeded")
+            .order_by(ActivityAnalysisRunORM.completed_at.desc())
+            .limit(1)
+        )
+        if last_completed is None:
+            return None
+        delta = to_utc(now_ist()) - to_utc(last_completed)
+        return max(0.0, delta.total_seconds() / 60.0)
 
     def get_data_time_range(self) -> tuple[datetime | None, datetime | None]:
         """Return earliest and latest effective timestamps across intelligence records."""
@@ -357,6 +388,14 @@ class ActivityRepository:
         self.session.execute(delete(ThreatGraphEdgeORM))
         self.session.execute(delete(ThreatGraphNodeORM))
         self.session.execute(delete(ThreatClusterORM))
+        # Retain at most one historical forecast snapshot per IST calendar day (prevents runaway table growth)
+        day_start_utc = to_utc(to_ist(as_of).replace(hour=0, minute=0, second=0, microsecond=0))
+        self.session.execute(
+            delete(ThreatActivityForecastORM).where(
+                ThreatActivityForecastORM.is_latest.is_(False),
+                ThreatActivityForecastORM.as_of >= day_start_utc,
+            )
+        )
         self.session.execute(
             update(ThreatActivityForecastORM)
             .where(ThreatActivityForecastORM.is_latest.is_(True))

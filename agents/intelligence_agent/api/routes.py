@@ -449,18 +449,30 @@ async def _run_cron_cycle(
 ) -> dict[str, Any]:
     summaries = await pipeline.run_all()
     auto_result = await auto_investigator.run_once()
-    activity_summary = await activity_analyzer.run() if activity_analyzer is not None else None
-    activity_agentic = (
-        await activity_analyzer.run_autonomous_agentic_cycle()
-        if activity_analyzer is not None
-        else None
-    )
+    activity_summary = None
+    activity_agentic = None
+    activity_skipped_reason = None
+    if activity_analyzer is not None:
+        cfg = activity_analyzer.settings
+        min_interval = cfg.activity_cron_min_interval_minutes if cfg else 360
+        with activity_analyzer.session_factory() as session:
+            from agents.activity_forecasting_agent.database.repository import ActivityRepository
+
+            age_min = ActivityRepository(session).get_last_succeeded_run_age_minutes()
+        if age_min is not None and age_min < min_interval:
+            activity_skipped_reason = (
+                f"Skipped Agent 2 to conserve DB egress (last succeeded run {age_min:.0f}m ago < {min_interval}m interval)."
+            )
+        else:
+            activity_summary = await activity_analyzer.run()
+            activity_agentic = await activity_analyzer.run_autonomous_agentic_cycle()
     return {
         "status": "completed",
         "collection_runs": [s.model_dump(mode="json") for s in summaries],
         "auto_investigate": auto_result,
         "activity_analysis": activity_summary.model_dump(mode="json") if activity_summary else None,
         "activity_agentic": activity_agentic,
+        "activity_skipped_reason": activity_skipped_reason,
     }
 
 

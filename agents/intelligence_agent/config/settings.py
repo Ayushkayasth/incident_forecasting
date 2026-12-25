@@ -106,7 +106,8 @@ class Settings(BaseSettings):
 
     # Agent 2: Threat Correlation & External Activity Forecasting
     activity_enabled: bool = True
-    activity_interval_minutes: int = Field(default=60, ge=5)
+    activity_interval_minutes: int = Field(default=360, ge=15)
+    activity_cron_min_interval_minutes: int = Field(default=360, ge=15)
     activity_default_lookback_days: int = Field(default=90, ge=14, le=365)
     activity_max_graph_nodes: int = Field(default=2500, ge=100, le=20000)
     activity_max_graph_edges: int = Field(default=5000, ge=100, le=50000)

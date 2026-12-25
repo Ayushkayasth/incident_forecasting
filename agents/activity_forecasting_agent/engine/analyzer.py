@@ -71,6 +71,9 @@ class ThreatActivityAnalyzer:
     ) -> ActivityAnalysisRunSummary:
         t0 = time.perf_counter()
         ref_time = to_ist(as_of) or now_ist()
+        # Live runs (as_of=None) already reflect exact current state in intelligence_records/extracted_entities;
+        # avoid downloading tens of MB of record_versions JSON blobs on every live refresh.
+        effective_lookahead = bool(strict_lookahead) if as_of is not None else False
         cfg = self.settings
         eff_lookback = lookback_days if lookback_days is not None else (cfg.activity_default_lookback_days if cfg else 90)
 
@@ -100,7 +103,7 @@ class ThreatActivityAnalyzer:
                     records, entities_by_rec = repo.load_analysis_dataset(
                         as_of=ref_time,
                         lookback_days=eff_lookback,
-                        strict_lookahead=strict_lookahead,
+                        strict_lookahead=effective_lookahead,
                     )
                     observed_prior_days = repo.compute_observed_prior_days(as_of=ref_time)
                     feedback_map = repo.get_entity_feedback_map(as_of=ref_time)
@@ -171,7 +174,7 @@ class ThreatActivityAnalyzer:
                         duration_seconds=round(time.perf_counter() - t0, 3),
                     )
                     summary.persisted_to_live_graph = should_persist_live
-                    summary.strict_lookahead = strict_lookahead
+                    summary.strict_lookahead = effective_lookahead
                     session.commit()
                     return summary
             except Exception as exc:
