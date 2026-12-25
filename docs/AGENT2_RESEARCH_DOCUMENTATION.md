@@ -212,55 +212,76 @@ Because both reports resolve to `apt29` and share rare public C2 IP `185.220.101
 #### Graph Mechanics Under the Hood
 - **All 12 node types:** `threat_actor`, `malware`, `campaign`, `cve`, `product`, `vendor`, `cwe`, `attack_technique`, `ip`, `domain`, `hash`, `url`.
 - **Edge rules:** `attributed_to`, `uses`, `exploits`, `targets`, `affects`, `has_weakness`, `employs_technique`, `produces` (`vendor → product`), `exhibits_weakness`, `uses_ioc`, `observed_with_ioc`.
-- **Exponential recency decay:**
-  $$w_{\text{decayed}} = w_{\text{trust}} \cdot 0.5^{\text{age\_days} / 21}$$
-  Today's report counts `1.0×`; 21 days old `0.5×`; 42 days old `0.25×`.
-- **Weighted PageRank centrality:** 15 iterations of undirected power-iteration PageRank (`damping = 0.85`), normalized to `[0, 1]`.
-- **Type-balanced neighborhood queries (`get_node_neighborhood`):** Guarantees up to `4` top neighbors of every non-technique type (`threat_actor`, `malware`, `campaign`, `cve`, `product`, `vendor`, `cwe`, `ip`, `domain`, `hash`) and up to `6` top `attack_technique` nodes before filling remaining slots by weight — so heavy ATT&CK edges never drown out CVEs, actors, or products!
-- **Human-readable MITRE labels & tooltips:** `ui/static/app.js` translates raw IDs (e.g., `T1190 · Exploit Public App`) with parent-technique fallback and SVG hover tooltips showing records, sources, and KEV counts.
+- **Older reports slowly lose weight (time decay):**
+  ```text
+  decayed_weight = trust_weight * (0.5 ^ (age_in_days / 21))
+  ```
+  In plain English: a report from **today** counts **100% (`1.0x`)**, a report from **21 days ago** counts **50% (`0.5x`)**, and a report from **42 days ago** counts **25% (`0.25x`)**. This keeps the map focused on what hackers are doing *now*, not months ago.
+- **How important a node is (weighted PageRank):** Think of Google's old page-ranking idea — a threat connected to many important, heavily reported CVEs and actors gets a higher centrality score between `0` and `1` (computed in 15 quick passes).
+- **Balanced neighborhood view (`get_node_neighborhood`):** When you open a node on the dashboard, the server picks a **balanced mix** first — up to `4` top neighbors of each type (`threat_actor`, `malware`, `campaign`, `cve`, `product`, `vendor`, `cwe`, `ip`, `domain`, `hash`) and up to `6` top `attack_technique` nodes — before filling remaining slots by weight. That stops long lists of ATT&CK codes from hiding the actual actors, CVEs, or products.
+- **Readable MITRE labels & tooltips:** `ui/static/app.js` translates raw codes into simple names (e.g., `T1190 · Exploit Public App`) with hover tooltips showing full details, record count, source count, and KEV count.
 
 ---
 
-### 3.5 Community-Based Campaign Clustering (`correlator.py`)
-Instead of naively grouping every article by the first actor mentioned, Agent 2 builds **connected components (BFS)**:
-- Anchors: `campaign`, `threat_actor`, `malware` (or `product` when accompanied by ATT&CK techniques, IOCs, or OSINT sources).
-- Bridges: co-occurrence in the same record OR sharing a **rare IOC** (appearing in `2..12` campaign records).
-- **Hub guard:** generic products (`> 15` records), broad vendors, and ultra-common/dual-use malware tools (`> 10` records, e.g., `ADRecon`, `Cobalt Strike`, `Chisel`) are blocked from bridging unrelated actors so distinct campaigns stay separated.
-- **Cluster score:**
-  $$\text{cluster\_score} = \min\left(1.0,\; 0.2 \cdot \text{sources} + 0.08 \cdot \text{score\_sum} + 0.15 \cdot \mathbb{1}_{\text{pre\_cve}}\right)$$
+### 3.5 Grouping Related Reports Into Campaigns (`correlator.py`)
+Instead of dumping every article into a bucket based only on the first actor name it finds, Agent 2 walks the graph like a detective connecting strings on a corkboard (**connected components / BFS**):
+- **Starting points (anchors):** `campaign`, `threat_actor`, `malware` (or `product` when paired with ATT&CK techniques, IOCs, or OSINT sources).
+- **How two reports get linked together:** either they appear in the **same report**, OR they share the **exact same rare public IOC** (seen in `2` to `12` campaign reports — e.g., the same attacker server IP).
+- **Safety brake (hub guard):** super-common products (`> 15` records), broad vendors, and popular dual-use tools (`> 10` records, like `ADRecon`, `Cobalt Strike`, or `Chisel`) are **not** allowed to glue unrelated attackers together into one giant messy cluster.
+- **Cluster score (how urgent the campaign looks, from `0.0` to `1.0`):**
+  ```text
+  cluster_score = min(1.0,  0.20 * number_of_sources
+                          + 0.08 * total_trust_weight
+                          + 0.15 if cluster has pre-CVE signals else 0)
+  ```
+  In plain English: more independent sources + more trusted reports + early pre-CVE warnings = higher priority score (capped at `1.0`).
 
 ---
 
-### 3.6 Statistical Forecasting Engine (`forecaster.py`)
-Runs on `vendor`, `product`, `threat_actor`, `malware`, `campaign`, `attack_technique`, and `cwe` nodes with `>= 2` mentions in the last 30 days.
+### 3.6 How Agent 2 Predicts Spikes (`forecaster.py`)
+Agent 2 checks every `vendor`, `product`, `threat_actor`, `malware`, `campaign`, `attack_technique`, and `cwe` that appeared **at least 2 times in the last 30 days**.
 
-1. **Syndication-aware deduplication:** collapses near-identical title fingerprints within 48h windows into **`deduped_count_7d`**.
-   - Example: if The Hacker News and Google News repost the same *"DupVendor router breach hits hospitals"* story, `count_7d = 2` while `deduped_count_7d = 1`, preventing inflated source diversity.
-2. **Coverage-aware baseline & velocity:**
-   - `baseline_daily_rate = (count_30d - count_7d) / observed_baseline_days`
-   - `recent_daily_rate = count_7d / 7.0`
-   - `velocity_ratio = (recent_daily_rate + 0.05) / (baseline_daily_rate + 0.05)`
-3. **Quasi-Poisson Z-score** (accounts for bursty security news with overdispersion $\phi = 0.08$):
-   $$Z = \frac{\text{count}_{7d} - E_{7d}}{\sqrt{E_{7d} + \phi E_{7d}^2}}$$
-4. **Weekly trend slope:** OLS linear slope across four exact 7-day buckets (`[21–28d, 14–21d, 7–14d, 0–7d]` ago).
-5. **Composite `forecast_score` in `[0, 1]`:**
-   `0.32 * Z + 0.22 * velocity + 0.16 * effective_source_diversity + 0.15 * severity(KEV/EPSS/trust) + 0.08 * PageRank + 0.07 * slope`
-6. **Horizon-scaled projection & 80% prediction interval:**
-   - `weekly_proj = max(0, 0.65 * count_7d + 0.35 * expected_7d + 0.5 * trend_slope)`
-   - `predicted = round(weekly_proj * (horizon_days / 7.0), 2)`
-   - `std = sqrt(max(0.25, predicted + phi * predicted^2))`
-   - `[predicted_lower_80, predicted_upper_80] = [max(0, predicted - 1.2816 * std), predicted + 1.2816 * std]`
-7. **Trend classification:**
-   - **`surge`:** `count_7d >= 3` AND (`Z >= 2.0` OR `velocity >= 2.2`) AND `forecast_score >= 0.52`
-   - **`elevated`:** `forecast_score >= 0.34` OR (`count_7d >= 2` AND `velocity >= 1.45`)
-   - **`declining`:** `count_30d >= 4` AND `velocity <= 0.6`
-   - **`stable`:** otherwise
-8. **Uncertainty & Agent 1 trigger:**
-   - `uncertainty` drops when KEV, multiple sources, or resolved Agent 1 investigations corroborate the entity.
-   - Sets **`needs_agent1_investigation = True`** when trend is `surge`/`elevated`, `uncertainty >= 0.5`, `<= 2` sources, `0` KEV CVEs, and not already resolved/rejected.
-9. **Closed-loop feedback from Agent 1:**
-   - `rejected` (human marked false positive) → multiplies `forecast_score` by `×0.7` (`[supervisor dampened]`).
-   - `resolved` (Agent 1 verified) → cuts `uncertainty` by `55%` (`[Agent 1 verified]`).
+1. **Remove copy-paste duplicate news (`deduped_count_7d`):** Builds a simple fingerprint from each title's main words inside 48-hour windows.
+   - *Example:* If The Hacker News and Google News both repost *"DupVendor router breach hits hospitals"*, raw `count_7d = 2` but **`deduped_count_7d = 1`** so one story copied twice doesn't look like two attacks.
+2. **Compare this week to normal (`baseline` and `velocity`):**
+   - `baseline_daily_rate = older_reports_count / observed_baseline_days` (how often this threat normally shows up per day)
+   - `recent_daily_rate = count_7d / 7` (how often it showed up this past week)
+   - `velocity_ratio = (recent_daily_rate + 0.05) / (baseline_daily_rate + 0.05)` (e.g., **`5x`** means it's appearing 5 times faster than normal)
+3. **Measure how surprising the jump is (burst-adjusted Z-score):**
+   ```text
+   expected_7d = max(baseline_daily_rate * 7, 0.35)
+   variance    = expected_7d + 0.08 * (expected_7d ^ 2)
+   Z_score     = (count_7d - expected_7d) / sqrt(variance)
+   ```
+   In plain English: a **higher Z-score** means this week's spike is much bigger than random day-to-day noise. The extra `0.08 * (expected_7d ^ 2)` term is a simple cushion so normal news bursts don't trigger fake alarms.
+4. **Check the 4-week direction (`trend_slope`):** Splits the last 28 days into four exact 7-day weeks and draws a straight line through the counts — **positive** means growing week over week, **negative** means cooling down.
+5. **Combine everything into one `forecast_score` (`0` to `100%`):**
+   - `32%` how surprising the jump is (`Z_score`)
+   - `22%` how much faster it's moving (`velocity_ratio`)
+   - `16%` how many *unique* sources reported it (adjusted for duplicate headlines)
+   - `15%` how serious it is (CISA KEV confirmed exploits, high EPSS probability, source trust)
+   - `8%` how central it is in the threat graph (PageRank)
+   - `7%` whether the 4-week trend is climbing
+6. **Estimate the next `N` days + an 80% range:**
+   ```text
+   weekly_estimate = max(0, 0.65 * count_7d + 0.35 * expected_7d + 0.5 * trend_slope)
+   predicted_count = weekly_estimate * (horizon_days / 7)
+   spread          = sqrt(max(0.25, predicted_count + 0.08 * (predicted_count ^ 2)))
+   low_80          = max(0, predicted_count - 1.28 * spread)
+   high_80         = predicted_count + 1.28 * spread
+   ```
+   In plain English: *"We expect roughly `predicted_count` reports over the next `horizon_days` days, and about 80% of the time the real count should fall between `low_80` and `high_80`."*
+7. **Pick a simple trend label:**
+   - **`surge`:** at least `3` reports in 7 days, big jump (`Z >= 2.0` OR `velocity >= 2.2x`), AND score `>= 52%`.
+   - **`elevated`:** score `>= 34%` OR (`>= 2` reports in 7 days AND `velocity >= 1.45x`).
+   - **`declining`:** active over 30 days (`>= 4` reports) but slowed down (`velocity <= 0.6x`).
+   - **`stable`:** normal background level.
+8. **Score how confident we are (`uncertainty`) & decide if Agent 1 should verify:**
+   - Confirmed KEV exploits and multiple sources **lower** uncertainty; single unverified OSINT blogs **raise** it.
+   - If a threat is `surge`/`elevated`, `uncertainty >= 50%`, `<= 2` sources, `0` KEV CVEs, and not already reviewed → Agent 2 sets **`needs_agent1_investigation = True`** (shows the **`Ask Agent 1 to Verify`** button).
+9. **Learn from Agent 1 / human decisions:**
+   - If a human **rejected** it as a false alarm in the last 14 days → cuts `forecast_score` by `30%` (`[supervisor dampened]`).
+   - If Agent 1 **verified** it → cuts `uncertainty` by `55%` (`[Agent 1 verified]`).
 
 **Worked Example (Real Live Card on Your Render Dashboard):**
 > **`Quantum` [vendor] · `surge (78%)` · `next 7d ~3.3 [0.7–6.0]`**  
