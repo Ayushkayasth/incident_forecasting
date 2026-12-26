@@ -1,0 +1,29 @@
+# Local PostgreSQL for running the Proactive Cyber Multi-Agent Framework
+# on a lab workstation or institute server (zero Neon 5 GB egress / 512 MB caps).
+#
+# Usage:
+#   1. Copy a strong password into .env or export POSTGRES_PASSWORD before starting.
+#   2. docker compose up -d
+#   3. Postgres stays private on 127.0.0.1:5432 (NEVER exposed publicly).
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: cyber-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: incident_forecasting
+      POSTGRES_USER: cyber
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_THIS_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - cyber_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cyber -d incident_forecasting"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  cyber_pgdata:
