@@ -24,6 +24,8 @@ from pydantic import BaseModel
 
 from agents.activity_forecasting_agent.api import activity_router
 from agents.activity_forecasting_agent.engine import ThreatActivityAnalyzer
+from agents.vuln_forecasting_agent.api import vuln_router
+from agents.vuln_forecasting_agent.engine import VulnExploitationAnalyzer
 from agents.intelligence_agent.agent import (
     AgentToolbox,
     AutoInvestigator,
@@ -530,11 +532,15 @@ def create_app(
     active_activity_analyzer = ThreatActivityAnalyzer(
         session_factory, investigator=active_investigator, settings=cfg
     )
+    active_vuln_analyzer = VulnExploitationAnalyzer(
+        session_factory, investigator=active_investigator, settings=cfg
+    )
     scheduler = CollectionScheduler(
         cfg,
         active_pipeline,
         auto_investigator=active_auto_investigator,
         activity_analyzer=active_activity_analyzer,
+        vuln_analyzer=active_vuln_analyzer,
     )
 
     @asynccontextmanager
@@ -561,6 +567,7 @@ def create_app(
     app.state.investigator = active_investigator
     app.state.auto_investigator = active_auto_investigator
     app.state.activity_analyzer = active_activity_analyzer
+    app.state.vuln_analyzer = active_vuln_analyzer
     app.state.scheduler = scheduler
 
     @app.get("/healthz", tags=["system"])
@@ -604,5 +611,6 @@ def create_app(
 
     app.include_router(router)
     app.include_router(activity_router)
+    app.include_router(vuln_router)
     mount_ui(app)
     return app

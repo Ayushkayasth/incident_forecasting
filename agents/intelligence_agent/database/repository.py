@@ -12,6 +12,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from agents.intelligence_agent.database.models import (
     CollectionRunORM,
+    EPSSHistoryORM,
     ExtractedEntityORM,
     IntelligenceRecordORM,
     InvestigationORM,
@@ -899,6 +900,47 @@ class IntelligenceRepository:
             .limit(limit)
         )
         return [cve for cve in self.session.scalars(stmt).all() if cve]
+
+    def upsert_epss_history_batch(self, rows: list[dict[str, Any]]) -> int:
+        """Persist compact daily (cve_id, score_date, epss_score, epss_percentile) snapshots for Agent 3."""
+        if not rows:
+            return 0
+        deduped: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in rows:
+            cve = str(r.get("cve_id") or "").strip().upper()
+            sdate = str(r.get("score_date") or "").strip()[:10]
+            if not cve or len(sdate) != 10:
+                continue
+            deduped[(cve, sdate)] = {
+                "cve_id": cve,
+                "score_date": sdate,
+                "epss_score": float(r["epss_score"]),
+                "epss_percentile": float(r.get("epss_percentile") or 0.0),
+                "collected_at": to_utc(now_ist()),
+            }
+        if not deduped:
+            return 0
+
+        dates = list({k[1] for k in deduped})
+        existing_keys: set[tuple[str, str]] = set()
+        for d in dates:
+            cves_for_date = [cve for cve, sdate in deduped if sdate == d]
+            for idx in range(0, len(cves_for_date), 500):
+                chunk = cves_for_date[idx : idx + 500]
+                found = self.session.scalars(
+                    select(EPSSHistoryORM.cve_id).where(
+                        EPSSHistoryORM.score_date == d,
+                        EPSSHistoryORM.cve_id.in_(chunk),
+                    )
+                ).all()
+                for c in found:
+                    existing_keys.add((c, d))
+
+        to_insert = [val for key, val in deduped.items() if key not in existing_keys]
+        if to_insert:
+            self._exec_insert_chunks(EPSSHistoryORM, to_insert, chunk_size=200)
+            self.session.flush()
+        return len(to_insert)
 
     def list_priority_cves(self, limit: int = 5) -> list[str]:
         """Return newest high-priority CVEs ordered by publication/addition date (KEV first)."""

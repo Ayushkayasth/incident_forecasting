@@ -90,7 +90,9 @@ class IngestionPipeline:
             run = repo.start_collection_run(source_name, watermark_before=watermark_before)
             context: dict[str, Any] = dict(extra_context or {})
             if source_name == "first_epss":
-                context["cve_ids"] = repo.list_known_cve_ids(limit=1000)
+                context["cve_ids"] = repo.list_known_cve_ids(
+                    limit=self.settings.epss_max_cves_per_run
+                )
             elif source_name == "dynamic_osint" and not context.get("topic"):
                 context["priority_cves"] = repo.list_priority_cves(
                     limit=self.settings.dynamic_osint_max_priority_cves
@@ -186,6 +188,26 @@ class IngestionPipeline:
                                 item_exc,
                             )
                     return created, updated, unchanged, failed
+
+            if source_name == "first_epss":
+                epss_hist_rows = [
+                    {
+                        "cve_id": rec.vulnerability_metrics.cve_id,
+                        "epss_score": rec.vulnerability_metrics.epss_score,
+                        "epss_percentile": rec.vulnerability_metrics.epss_percentile or 0.0,
+                        "score_date": (
+                            rec.provenance.published_at.strftime("%Y-%m-%d")
+                            if rec.provenance.published_at is not None
+                            else now_ist().strftime("%Y-%m-%d")
+                        ),
+                    }
+                    for rec, _ in normalized_pairs
+                    if rec.vulnerability_metrics is not None
+                    and rec.vulnerability_metrics.cve_id
+                    and rec.vulnerability_metrics.epss_score is not None
+                ]
+                if epss_hist_rows:
+                    repo.upsert_epss_history_batch(epss_hist_rows)
 
             session.commit()
         return created, updated, unchanged, failed

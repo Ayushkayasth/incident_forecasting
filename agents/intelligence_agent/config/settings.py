@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     nvd_initial_lookback_hours: int = Field(default=24, ge=1, le=2880)
     nvd_max_results_per_run: int = Field(default=500, ge=1, le=5000)
     epss_batch_size: int = Field(default=100, ge=1, le=200)
+    epss_use_bulk_csv: bool = True
+    epss_bulk_csv_url: str = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+    epss_max_cves_per_run: int = Field(default=50_000, ge=100, le=300_000)
     otx_max_pages_per_run: int = Field(default=5, ge=1, le=50)
 
     # HTTP resilience & rate limits
@@ -121,6 +124,12 @@ class Settings(BaseSettings):
     activity_surge_velocity_threshold: float = Field(default=2.2, gt=1.0, le=20.0)
     activity_surge_score_threshold: float = Field(default=0.52, ge=0.0, le=1.0)
     activity_overdispersion: float = Field(default=0.08, ge=0.0, le=2.0)
+
+    # Agent 3: Vulnerability Exploitation Forecasting
+    vuln_forecast_enabled: bool = True
+    vuln_forecast_interval_minutes: int = Field(default=360, ge=15)
+    vuln_forecast_cron_min_interval_minutes: int = Field(default=360, ge=15)
+    vuln_forecast_max_cves: int = Field(default=2000, ge=50, le=50000)
 
     @field_validator("database_url", mode="before")
     @classmethod

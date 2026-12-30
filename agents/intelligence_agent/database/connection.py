@@ -100,6 +100,7 @@ def _ensure_additive_columns(engine: Engine) -> None:
 def init_db(engine: Engine) -> None:
     """Create all tables if they do not exist and apply safe additive column migrations."""
     import agents.activity_forecasting_agent.database.models  # noqa: F401
+    import agents.vuln_forecasting_agent.database.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
     _ensure_additive_columns(engine)

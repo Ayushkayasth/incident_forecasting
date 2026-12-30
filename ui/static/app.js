@@ -45,16 +45,16 @@ function formatDateLabel(isoStr) {
 }
 
 function statusPillClass(status) {
-  if (status === "online" || status === "approved" || status === "confirmed_exploited") {
+  if (status === "online" || status === "approved" || status === "confirmed_exploited" || status === "resolved") {
     return "pill-online";
   }
-  if (status === "needs_review" || status === "unverified" || status === "elevated") {
+  if (status === "needs_review" || status === "unverified" || status === "elevated" || status === "high" || status === "verify_first") {
     return "pill-warn";
   }
-  if (status === "rejected" || status === "failed" || status === "disputed" || status === "surge") {
+  if (status === "rejected" || status === "failed" || status === "disputed" || status === "surge" || status === "critical" || status === "patch_now") {
     return "pill-danger";
   }
-  if (status === "corroborated" || status === "completed" || status === "stable") {
+  if (status === "corroborated" || status === "completed" || status === "stable" || status === "medium") {
     return "pill-info";
   }
   return "pill-planned";
@@ -85,6 +85,9 @@ function renderTopology() {
       } else if (agent.metrics && typeof agent.metrics.total_nodes === "number") {
         const surges = (agent.metrics.forecasts_by_trend || {}).surge || 0;
         recCount = `${agent.metrics.total_nodes} nodes · ${surges} surges`;
+      } else if (agent.metrics && typeof agent.metrics.latest_forecasts_total === "number") {
+        const crit = (agent.metrics.by_priority_tier || {}).critical || 0;
+        recCount = `${agent.metrics.latest_forecasts_total} CVEs · ${crit} critical`;
       }
       return `
         <div class="agent-node ${escapeHtml(agent.status)} ${selected}" data-agent-id="${escapeHtml(agent.id)}">
@@ -147,6 +150,23 @@ function renderInspector() {
           <span class="pill">Clusters: ${agent.metrics.total_clusters ?? 0}</span>
           <span class="pill">Pre-CVE: ${agent.metrics.pre_cve_clusters ?? 0}</span>
           ${trends}
+        </div>
+      </div>
+    `;
+  } else if (agent.status === "online" && agent.metrics && agent.id === "vuln_forecasting_agent") {
+    const tiers = Object.entries(agent.metrics.by_priority_tier || {})
+      .map(([k, v]) => `<span class="pill ${statusPillClass(k)}">${escapeHtml(k)}: ${v}</span>`)
+      .join(" ");
+    const queues = agent.metrics.by_queue_type || {};
+    liveSection = `
+      <div style="margin-top:12px;">
+        <strong>CVE Exploitation Forecast Summary:</strong>
+        <div class="btn-row">
+          <span class="pill">CVEs: ${agent.metrics.latest_forecasts_total ?? 0}</span>
+          <span class="pill pill-danger">Patch Now: ${queues.patch_now ?? 0}</span>
+          <span class="pill pill-warn">Verify First: ${queues.verify_first ?? 0}</span>
+          <span class="pill">EPSS Hist: ${agent.metrics.epss_history_rows ?? 0}</span>
+          ${tiers}
         </div>
       </div>
     `;
@@ -739,6 +759,90 @@ function setupEvents() {
       await loadGraphNode(et, name);
     }
   });
+
+  // Agent 3: Vulnerability Exploitation Forecasting events
+  document.querySelectorAll('.tab[data-tab="vuln-tab"]').forEach((tab) => {
+    tab.addEventListener("click", loadVulnDashboard);
+  });
+  ["vuln-filter-btn", "vuln-priority-tier", "vuln-queue-type", "vuln-exclude-kev"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(id === "vuln-filter-btn" ? "click" : "change", loadVulnDashboard);
+  });
+
+  const vRunBtn = document.getElementById("vuln-run-btn");
+  if (vRunBtn) {
+    vRunBtn.addEventListener("click", async () => {
+      const fb = document.getElementById("vuln-feedback");
+      const horizon = document.getElementById("vuln-horizon-days")?.value || "14";
+      vRunBtn.disabled = true;
+      fb.classList.remove("hidden");
+      fb.textContent = `Scoring CVEs for ${horizon}d exploitation probability...`;
+      try {
+        const res = await fetchJson(`/api/v1/vuln-forecasts/run?horizon_days=${encodeURIComponent(horizon)}`, { method: "POST" });
+        fb.textContent =
+          `Done in ${res.duration_seconds}s: ${res.cves_scored} CVEs scored -> ` +
+          `${res.patch_now_count} Patch Now, ${res.verify_first_count} Verify First (${res.critical_count} critical, ${res.high_count} high).`;
+        await Promise.all([loadVulnDashboard(), loadSystemAgents()]);
+      } catch (err) {
+        fb.textContent = `Error: ${err.message}`;
+      } finally {
+        vRunBtn.disabled = false;
+      }
+    });
+  }
+
+  const vBtBtn = document.getElementById("vuln-backtest-btn");
+  if (vBtBtn) {
+    vBtBtn.addEventListener("click", async () => {
+      const fb = document.getElementById("vuln-feedback");
+      const horizon = parseInt(document.getElementById("vuln-horizon-days")?.value || "14", 10);
+      vBtBtn.disabled = true;
+      fb.classList.remove("hidden");
+      fb.textContent = `Running look-ahead-free 5-model ablation backtest (${horizon}d)...`;
+      try {
+        const rep = await fetchJson("/api/v1/vuln-forecasts/backtest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ horizon_days: horizon, max_cutoffs: 3, label_mode: "kev_only" }),
+        });
+        fb.textContent = `Backtest done: ${rep.total_evaluated} evaluated (${rep.positive_count} KEV positives) across ${rep.as_of_dates.length} cutoff(s).`;
+        await loadVulnDashboard();
+      } catch (err) {
+        fb.textContent = `Backtest error: ${err.message}`;
+      } finally {
+        vBtBtn.disabled = false;
+      }
+    });
+  }
+
+  const vCsvBtn = document.getElementById("vuln-export-csv-btn");
+  if (vCsvBtn) {
+    vCsvBtn.addEventListener("click", async () => {
+      const params = new URLSearchParams();
+      const pt = document.getElementById("vuln-priority-tier").value;
+      const qt = document.getElementById("vuln-queue-type").value;
+      const q = document.getElementById("vuln-search").value.trim();
+      const exKev = document.getElementById("vuln-exclude-kev")?.checked;
+      if (pt) params.set("priority_tier", pt);
+      if (qt) params.set("queue_type", qt);
+      if (q) params.set("search", q);
+      if (exKev) params.set("exclude_kev", "true");
+      const resp = await fetch(`/api/v1/vuln-forecasts/forecasts/export.csv?${params.toString()}`);
+      if (!resp.ok) {
+        alert(`Export failed: HTTP ${resp.status}`);
+        return;
+      }
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = "agent3_cve_exploit_forecasts_ist.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+    });
+  }
 }
 
 function clientToSvgPoint(svgEl, targetEl, clientX, clientY) {
@@ -1632,8 +1736,204 @@ async function loadActivityDashboard() {
   }
 }
 
+async function loadVulnDashboard() {
+  const fb = document.getElementById("vuln-feedback");
+  const statsEl = document.getElementById("vuln-stats-grid");
+  if (!statsEl) return;
+  try {
+    const summary = await fetchJson("/api/v1/vuln-forecasts/summary");
+    const lrEl = document.getElementById("vuln-last-run");
+    if (lrEl) {
+      lrEl.textContent = summary.last_run
+        ? `Last run: ${formatDateLabel(summary.last_run.as_of)} (${summary.last_run.duration_seconds}s)`
+        : "No run yet";
+    }
+    const tiers = summary.by_priority_tier || {};
+    const queues = summary.by_queue_type || {};
+    statsEl.innerHTML = [
+      ["CVEs Scored", summary.latest_forecasts_total ?? 0],
+      ["Critical", tiers.critical ?? 0],
+      ["High", tiers.high ?? 0],
+      ["Patch Now", queues.patch_now ?? 0],
+      ["Verify First", queues.verify_first ?? 0],
+      ["EPSS Hist Rows", summary.epss_history_rows ?? 0],
+      ["Escalations", summary.escalations_count ?? 0],
+      ["Backtests", summary.backtests_count ?? 0],
+    ]
+      .map(
+        ([label, val]) => `
+        <div class="stat-card">
+          <div class="stat-value">${val}</div>
+          <div class="stat-label">${escapeHtml(label)}</div>
+        </div>
+      `
+      )
+      .join("");
+
+    const params = new URLSearchParams({ limit: "30" });
+    const pt = document.getElementById("vuln-priority-tier").value;
+    const qt = document.getElementById("vuln-queue-type").value;
+    const q = document.getElementById("vuln-search").value.trim();
+    const exKev = document.getElementById("vuln-exclude-kev")?.checked;
+    if (pt) params.set("priority_tier", pt);
+    if (qt) params.set("queue_type", qt);
+    if (q) params.set("search", q);
+    if (exKev) params.set("exclude_kev", "true");
+
+    const [page, verifyPage, backtests, escalations] = await Promise.all([
+      fetchJson(`/api/v1/vuln-forecasts/forecasts?${params.toString()}`),
+      fetchJson("/api/v1/vuln-forecasts/forecasts?queue_type=verify_first&exclude_kev=true&limit=10"),
+      fetchJson("/api/v1/vuln-forecasts/backtests?limit=3"),
+      fetchJson("/api/v1/vuln-forecasts/escalations?limit=15"),
+    ]);
+
+    const fList = document.getElementById("vuln-forecasts-list");
+    if (!page.items.length) {
+      fList.innerHTML = `<div class="muted">No Agent 3 CVE forecasts yet — click "Run CVE Forecast ($0)".</div>`;
+    } else {
+      fList.innerHTML = page.items
+        .map((f) => {
+          const pct = Math.round(f.exploit_probability * 100);
+          const epssLabel = f.epss_baseline_prob != null ? `${(f.epss_baseline_prob * 100).toFixed(1)}%` : "missing";
+          const deltaLabel = `${f.delta_vs_epss >= 0 ? "+" : ""}${(f.delta_vs_epss * 100).toFixed(1)}pp`;
+          const driversHtml = (f.top_drivers || []).slice(0, 3).map((d) => `<span class="pill">${escapeHtml(d)}</span>`).join(" ");
+          const escBtn = f.needs_agent1_investigation
+            ? `<button class="btn btn-sm btn-accent" data-vuln-esc-cve="${escapeHtml(f.cve_id)}" type="button">Ask Agent 1 to Verify</button>`
+            : "";
+          return `
+            <div class="item-card">
+              <div class="item-header">
+                <div>
+                  <strong>${escapeHtml(f.cve_id)}</strong>
+                  <span class="pill">${escapeHtml(f.edge_exposure_class)}</span>
+                  <span class="pill">PoC T${f.exploit_maturity_tier}</span>
+                </div>
+                <div>
+                  <span class="pill ${statusPillClass(f.priority_tier)}">${escapeHtml(f.priority_tier)} (${pct}%)</span>
+                  <span class="pill ${statusPillClass(f.queue_type)}">${escapeHtml(f.queue_type)}</span>
+                </div>
+              </div>
+              <div class="score-bar"><div class="score-fill ${f.priority_tier === "critical" ? "surge" : f.priority_tier === "high" ? "elevated" : "stable"}" style="width:${pct}%;"></div></div>
+              <div class="muted">
+                CVSS: <code>${f.cvss_effective.toFixed(1)}</code> · EPSS: <code>${epssLabel}</code> (${escapeHtml(deltaLabel)}) · Agent 2 Surge: <code>${Math.round(f.agent2_max_surge_score * 100)}%</code> · Unc: <code>${Math.round(f.uncertainty * 100)}%</code>
+              </div>
+              ${driversHtml ? `<div class="btn-row" style="margin-top:5px;">${driversHtml}</div>` : ""}
+              ${escBtn ? `<div class="btn-row" style="margin-top:6px;">${escBtn}</div>` : ""}
+            </div>
+          `;
+        })
+        .join("");
+
+      fList.querySelectorAll("button[data-vuln-esc-cve]").forEach((btn) => {
+        btn.addEventListener("click", () => handleVulnEscalate(btn));
+      });
+    }
+
+    const vList = document.getElementById("vuln-verify-list");
+    if (!verifyPage.items.length) {
+      vList.innerHTML = `<div class="muted">No borderline CVEs waiting for verification.</div>`;
+    } else {
+      vList.innerHTML = verifyPage.items
+        .map(
+          (f) => `
+          <div class="item-card">
+            <div class="item-header">
+              <strong>${escapeHtml(f.cve_id)}</strong>
+              <span class="pill pill-warn">CVSS ${f.cvss_effective.toFixed(1)} · ${Math.round(f.exploit_probability * 100)}%</span>
+            </div>
+            <div class="muted">${escapeHtml(f.rationale)}</div>
+            <div class="btn-row" style="margin-top:6px;">
+              <button class="btn btn-sm btn-accent" data-vuln-esc-cve="${escapeHtml(f.cve_id)}" type="button">Ask Agent 1 to Verify</button>
+            </div>
+          </div>
+        `
+        )
+        .join("");
+      vList.querySelectorAll("button[data-vuln-esc-cve]").forEach((btn) => {
+        btn.addEventListener("click", () => handleVulnEscalate(btn));
+      });
+    }
+
+    const btList = document.getElementById("vuln-backtests-list");
+    if (!backtests.length) {
+      btList.innerHTML = `<div class="muted">No ablation backtests yet — click "Run Ablation Backtest ($0)".</div>`;
+    } else {
+      btList.innerHTML = backtests
+        .map((r) => {
+          const rows = (r.ablation || [])
+            .map(
+              (m) => `
+              <div class="muted" style="display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
+                <span><code>${escapeHtml(m.model_name)}</code></span>
+                <span>PR: <code>${m.pr_auc.toFixed(3)}</code> · ROC: <code>${m.roc_auc.toFixed(3)}</code> · Brier: <code>${m.brier_score.toFixed(3)}</code> · P@25: <code>${(m.precision_at_25 * 100).toFixed(0)}%</code>${m.median_kev_lead_days != null ? ` · Lead: <code>${m.median_kev_lead_days}d</code>` : ""}</span>
+              </div>
+            `
+            )
+            .join("");
+          return `
+            <div class="item-card">
+              <div class="item-header">
+                <strong>${r.horizon_days}d Ablation (${escapeHtml(r.label_mode)})</strong>
+                <span class="pill pill-info">${r.total_evaluated} eval · ${r.positive_count} KEV+</span>
+              </div>
+              ${rows}
+              <div class="muted" style="margin-top:4px;">Run: <code>${escapeHtml(formatDateLabel(r.created_at))}</code></div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    const escList = document.getElementById("vuln-escalations-list");
+    if (!escalations.length) {
+      escList.innerHTML = `<div class="muted">No Agent 3 → Agent 1 escalations yet.</div>`;
+    } else {
+      escList.innerHTML = escalations
+        .map(
+          (e) => `
+          <div class="item-card">
+            <div class="item-header">
+              <strong>${escapeHtml(e.cve_id)}</strong>
+              <span class="pill ${statusPillClass(e.status)}">${escapeHtml(e.status)}</span>
+            </div>
+            ${e.outcome_summary ? `<div class="muted">${escapeHtml(e.outcome_summary.slice(0, 180))}</div>` : ""}
+            <div class="muted" style="margin-top:3px;">Inv: <code>${escapeHtml(e.investigation_id.slice(0, 8))}</code> · ${escapeHtml(formatDateLabel(e.created_at))}</div>
+          </div>
+        `
+        )
+        .join("");
+    }
+  } catch (err) {
+    if (fb) {
+      fb.classList.remove("hidden");
+      fb.textContent = `Failed loading Agent 3 dashboard: ${err.message}`;
+    }
+  }
+}
+
+async function handleVulnEscalate(btn) {
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = "Asking Agent 1...";
+  try {
+    const rep = await fetchJson("/api/v1/vuln-forecasts/escalate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cve_id: btn.dataset.vulnEscCve, allow_web_fetch: true }),
+    });
+    alert(`Agent 1 investigation ${rep.status}: ${rep.summary.slice(0, 180)}`);
+    await Promise.all([loadVulnDashboard(), loadInvestigations(), loadSystemAgents()]);
+  } catch (err) {
+    alert(`Escalation failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
 setupEvents();
 loadSystemAgents();
 loadInvestigations();
 loadRecords();
 loadActivityDashboard();
+loadVulnDashboard();

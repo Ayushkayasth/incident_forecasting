@@ -677,7 +677,7 @@ def test_virtual_command_center_ui_and_system_agents_registry() -> None:
         assert agents_resp.status_code == 200
         payload = agents_resp.json()
         assert payload["total_agents"] == 8
-        assert payload["online_agents"] == 2
+        assert payload["online_agents"] == 3
         agent1 = next(a for a in payload["agents"] if a["id"] == "intelligence_agent")
         assert agent1["status"] == "online"
         assert "total_records" in agent1["metrics"]

@@ -85,6 +85,7 @@
         <button class="tab" data-tab="supervisor-tab">Supervisor Inbox <span id="review-badge" class="badge">0</span></button>
         <button class="tab" data-tab="records-tab">Intelligence Records &amp; CVE Lookup</button>
         <button class="tab" data-tab="activity-tab">Agent 2: Threat Graph &amp; Forecasts</button>
+        <button class="tab" data-tab="vuln-tab">Agent 3: CVE Exploit Forecast</button>
       </div>
 
       <div id="investigate-tab" class="tab-content active">
@@ -236,9 +237,61 @@
           </div>
         </div>
       </div>
+
+      <div id="vuln-tab" class="tab-content">
+        <div id="vuln-stats-grid" class="stats-grid"></div>
+        <div class="btn-row" style="margin-bottom:10px;align-items:center;">
+          <select id="vuln-horizon-days" style="max-width:115px;" title="Forecast horizon">
+            <option value="7">7d horizon</option>
+            <option value="14" selected>14d horizon</option>
+            <option value="30">30d horizon</option>
+          </select>
+          <button id="vuln-run-btn" class="btn btn-sm btn-accent" type="button">Run CVE Forecast ($0)</button>
+          <button id="vuln-backtest-btn" class="btn btn-sm" type="button">Run Ablation Backtest ($0)</button>
+          <button id="vuln-export-csv-btn" class="btn btn-sm btn-primary" type="button">Download CSV</button>
+          <span id="vuln-last-run" class="muted" style="margin-left:auto;font-size:0.8rem;"></span>
+        </div>
+        <div class="filter-bar">
+          <input id="vuln-search" type="text" placeholder="Filter CVE, exposure (e.g. CVE-2026, vpn_firewall)..." />
+          <select id="vuln-priority-tier">
+            <option value="">All Tiers</option>
+            <option value="critical">critical</option>
+            <option value="high">high</option>
+            <option value="medium">medium</option>
+            <option value="low">low</option>
+          </select>
+          <select id="vuln-queue-type">
+            <option value="">All Queues</option>
+            <option value="patch_now">patch_now</option>
+            <option value="verify_first">verify_first</option>
+            <option value="monitor">monitor</option>
+          </select>
+          <label class="checkbox-label" style="padding-bottom:0;">
+            <input id="vuln-exclude-kev" type="checkbox" checked />
+            Hide already KEV
+          </label>
+          <button id="vuln-filter-btn" class="btn btn-sm" type="button">Apply Filters</button>
+        </div>
+        <div id="vuln-feedback" class="feedback hidden"></div>
+
+        <div class="split-grid" style="margin-top:12px;">
+          <div>
+            <h3 class="section-subtitle">Ranked CVE Exploitation Forecasts</h3>
+            <div id="vuln-forecasts-list" class="stack-list"></div>
+          </div>
+          <div>
+            <h3 class="section-subtitle">5-Model Ablation Ladder (CVSS → EPSS → A1 → A1+A2)</h3>
+            <div id="vuln-backtests-list" class="stack-list" style="margin-bottom:12px;"></div>
+            <h3 class="section-subtitle">Verify-First Queue (Borderline CVEs)</h3>
+            <div id="vuln-verify-list" class="stack-list" style="margin-bottom:12px;"></div>
+            <h3 class="section-subtitle">Agent 3 → Agent 1 Escalations</h3>
+            <div id="vuln-escalations-list" class="stack-list"></div>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 
-  <script src="/ui/static/app.js?v=20261225b"></script>
+  <script src="/ui/static/app.js?v=20261230a"></script>
 </body>
 </html>

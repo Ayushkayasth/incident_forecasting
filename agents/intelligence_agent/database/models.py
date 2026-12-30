@@ -213,3 +213,22 @@ class InvestigationORM(Base):
         DateTime(timezone=True), default=utcnow, nullable=False, index=True
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EPSSHistoryORM(Base):
+    """Compact daily EPSS time-series table powering velocity (delta_epss_7d/30d) for Agent 3."""
+
+    __tablename__ = "epss_history"
+    __table_args__ = (
+        UniqueConstraint("cve_id", "score_date", name="uq_epss_history_cve_date"),
+        Index("ix_epss_history_date", "score_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cve_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    score_date: Mapped[str] = mapped_column(String(16), nullable=False)  # YYYY-MM-DD
+    epss_score: Mapped[float] = mapped_column(Float, nullable=False)
+    epss_percentile: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    collected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )

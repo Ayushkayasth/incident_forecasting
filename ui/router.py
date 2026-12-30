@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from agents.activity_forecasting_agent.database.repository import ActivityRepository
 from agents.intelligence_agent.database.repository import IntelligenceRepository
+from agents.vuln_forecasting_agent.database.repository import VulnForecastRepository
 from ui.registry import build_default_agent_registry
 
 UI_DIR = Path(__file__).resolve().parent
@@ -44,6 +45,7 @@ def list_system_agents(request: Request) -> dict[str, Any]:
         pending_reviews = len(investigations)
         needs_review = sum(1 for inv in investigations if inv.status.value == "needs_review")
         activity_summary = ActivityRepository(session).get_summary()
+        vuln_summary = VulnForecastRepository(session).get_summary()
 
     cfg = request.app.state.settings
     investigator = request.app.state.investigator
@@ -72,6 +74,9 @@ def list_system_agents(request: Request) -> dict[str, Any]:
         elif agent.id == "activity_forecasting_agent":
             item["status"] = "online"
             item["metrics"] = activity_summary
+        elif agent.id == "vuln_forecasting_agent":
+            item["status"] = "online"
+            item["metrics"] = vuln_summary
         enriched.append(item)
 
     return {
