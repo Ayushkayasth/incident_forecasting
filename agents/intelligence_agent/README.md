@@ -18,7 +18,7 @@ Hybrid threat intelligence service combining deterministic collection, normaliza
 
 Agent 1 combines deterministic collection with an **Investigation Agent** (`OpenAICompatibleLLMClient` + `InvestigationAgent`) and selective `HybridEntityExtractor` (LLM extraction runs only on unstructured `rss_osint` / `emerging_signal` items).
 
-Available agent tools in [tools.py](file:///c:/Users/Ayush/Downloads/Research/agents/intelligence_agent/agent/tools.py):
+Available agent tools in [agent/tools.py](agent/tools.py):
 - Local DB: `search_local_records`, `get_cve_summary`, `get_record_details`, `trigger_source_refresh`
 - Dynamic OSINT: `search_web_osint` (Google News RSS), `search_github_pocs`, `search_reddit`, `search_mastodon`, and SSRF-safe `fetch_webpage`
 - Supervisor gate: Unverified OSINT promotions and `confirmed_exploited` claims require human approval via `POST /api/v1/intelligence/investigations/{id}/review`
@@ -74,7 +74,13 @@ Default configuration stores data in local SQLite (`sqlite:///./data/intelligenc
 1. `psycopg[binary]` is already listed in `requirements.txt`.
 2. Set `INTELLIGENCE_DATABASE_URL=postgresql+psycopg://user:password@host/neondb?sslmode=require` in `.env` (plain `postgresql://` or `postgres://` URLs are also normalized automatically).
 
-## Free 24/7 Cloud Deployment (Render + Neon + GitHub Actions)
+## Production Hosting (Linux Workstation Server — Active)
+
+Production runs 24/7 on a dedicated Linux workstation (`31 GB RAM`, Docker **PostgreSQL 16** on `127.0.0.1:5432`, built-in **APScheduler**, `systemd` services `cyber-agents` & `cyber-tunnel`, and **Cloudflare Tunnel over HTTP/2**). See [WORKSTATION_MIGRATION_GUIDE.md](../../docs/WORKSTATION_MIGRATION_GUIDE.md) for setup, migration, backups, and daily `git pull && sudo systemctl restart cyber-agents` operations.
+
+## Legacy Cloud Deployment (Paused Backup: Render + Neon + GitHub Actions)
+
+*(Kept for reference / cold backup — replaced by the Linux workstation to remove Render's 512 MB RAM and Neon's 512 MB DB / 5 GB monthly egress caps.)*
 
 1. Create a free PostgreSQL database at https://neon.tech and copy its connection string.
 2. Push this repository to GitHub (keep `.env` untracked via `.gitignore`).

@@ -1,8 +1,8 @@
 # Agent 2: Threat Correlation & External Threat Activity Forecasting — Research Documentation
 
 > **Project Context:** Part 2 of an 8-Agent Proactive Cyber Threat Intelligence & Incident Forecasting Framework  
-> **Status:** Production-Deployed & Verified (`33/33` automated tests passing · live on Render + Neon PostgreSQL · commit `8e09c51`)  
-> **Live Dashboard:** `https://proactive-cyber-agent1.onrender.com/dashboard` → **Agent 2: Threat Graph & Forecasts**  
+> **Status:** Production-Deployed & Verified (`33/33` automated tests passing · live on dedicated **Linux workstation** + Docker PostgreSQL 16 + Cloudflare Tunnel HTTP/2)  
+> **Live Dashboard:** Cloudflare Tunnel HTTPS `/dashboard` → **Agent 2: Threat Graph & Forecasts** *(current quick-tunnel URL from `journalctl -u cyber-tunnel`; Render + Neon paused as cold backup)*  
 > **Primary Input:** Provenance-tracked, versioned intelligence from **Agent 1** (`intelligence_records`, `record_versions`, `extracted_entities`, `investigations`)  
 > **Primary Output:** Canonical threat knowledge graph, community campaign clusters, pre-CVE signals, horizon-aware activity forecasts with 80% prediction intervals, backtest calibration metrics, and Agent 1 escalation feedback feeding **Agents 3, 4, 5, and 6**
 
@@ -334,13 +334,13 @@ All tables and additive columns auto-create on startup via `init_db()` (`agents/
 | `activity_escalations` | Structured Agent 2 ↔ Agent 1 investigation links & synced outcomes |
 | `activity_backtest_runs` | Persisted look-ahead-free evaluation & calibration metrics |
 
-> **Are Graph Nodes & Clusters "Fixed"?** No — `2,500` nodes, `5,000` edges, `100` clusters, and `500` forecasts are **top-N ceilings** configured in `settings.py` to protect Render free-tier RAM and Neon write speed. Every run evaluates the full 90-day dataset and swaps in new high-weight threats as old ones decay. You can raise caps anytime via Render env vars (`INTELLIGENCE_ACTIVITY_MAX_GRAPH_NODES`, etc.).
+> **Are Graph Nodes & Clusters "Fixed"?** No — `2,500` nodes, `5,000` edges, `100` clusters, and `500` forecasts are **top-N ceilings** configured in `settings.py` (originally sized for Render free-tier RAM and Neon write speed). Every run evaluates the full 90-day dataset and swaps in new high-weight threats as old ones decay. On the Linux workstation (`31 GB RAM`, local PostgreSQL 16), you can raise caps anytime via `.env` (`INTELLIGENCE_ACTIVITY_MAX_GRAPH_NODES`, etc.).
 
 ---
 
 ## 5. How to Use the Online Dashboard (Quick 4-Step Guide)
 
-Open `https://proactive-cyber-agent1.onrender.com/dashboard` → **Agent 2: Threat Graph & Forecasts**:
+Open your live `/dashboard` URL → **Agent 2: Threat Graph & Forecasts**:
 
 1. **Glance at the top KPIs (5 sec):** Check **`Surges`**, **`Pre-CVE Clusters`**, **`Pending Aliases`**, **`Escalations`**, and **`Brief Tok (Today)`**.
 2. **Filter the noise (10 sec):** Set **`Trend = surge`** to narrow `500` rows to the hottest spikes; tick **`Uncertain only`** to see only shaky spikes that need verification.
@@ -386,7 +386,7 @@ python -m agents.activity_forecasting_agent.main brief
 ```
 
 **Environment Variables (`INTELLIGENCE_`-prefixed):**
-`activity_enabled` (`true`) · `activity_interval_minutes` (`60`) · `activity_default_lookback_days` (`90`) · `activity_max_graph_nodes` (`2500`) · `activity_max_graph_edges` (`5000`) · `activity_max_clusters` (`100`) · `activity_max_forecasts_per_run` (`500`) · `activity_brief_cache_hours` (`24`) · `activity_edge_decay_half_life_days` (`21.0`) · `activity_enable_ioc_nodes` (`true`) · `activity_max_iocs_per_record` (`6`) · `activity_surge_z_threshold` (`2.0`) · `activity_surge_velocity_threshold` (`2.2`) · `activity_surge_score_threshold` (`0.52`) · `activity_overdispersion` (`0.08`).
+`activity_enabled` (`true`) · `activity_interval_minutes` (`360` default / `60` on local workstation) · `activity_cron_min_interval_minutes` (`360` when using external cron) · `activity_default_lookback_days` (`90`) · `activity_max_graph_nodes` (`2500`) · `activity_max_graph_edges` (`5000`) · `activity_max_clusters` (`100`) · `activity_max_forecasts_per_run` (`500`) · `activity_brief_cache_hours` (`24`) · `activity_edge_decay_half_life_days` (`21.0`) · `activity_enable_ioc_nodes` (`true`) · `activity_max_iocs_per_record` (`6`) · `activity_surge_z_threshold` (`2.0`) · `activity_surge_velocity_threshold` (`2.2`) · `activity_surge_score_threshold` (`0.52`) · `activity_overdispersion` (`0.08`).
 
 ---
 
@@ -398,17 +398,19 @@ python -m agents.activity_forecasting_agent.main brief
 4. **Dual-use tools over-merging OTX campaigns:** Shared tools like `ADRecon` and `Chisel` bridged 61 unrelated OTX pulses into one giant component. Fixed by blocking products (`>15` records) and dual-use malware (`>10` records) from bridging community components.
 5. **ATT&CK edges drowning out graph explorers:** Opening `XMRig` returned `29` `attack_technique` nodes + `1` `cve` with bare codes like `T1053.005`. Fixed with type-balanced neighborhood selection in `repository.py`, human-readable MITRE names, hover tooltips, and enlarged SVG spacing in `app.js`.
 6. **Token budget leaks & fragile escalation dedup:** Campaign brief tokens previously bypassed Agent 1's daily token cap, and escalation deduplication used substring matching on prompt text. Fixed with unified IST daily token accounting and the structured `activity_escalations` table.
+7. **Neon 5 GB monthly egress spike & forecast table bloat (Hotfix `3a4ec0e` + Workstation Move):** Fetching `record_versions.normalized_payload` on live runs (`~82 MB/run` across `53k` rows) combined with running every 30 min (`82,000` forecast rows in 3 days) pushed Neon to 80% of 5 GB monthly transfer. Fixed by skipping `record_versions` on live runs (`as_of=None`), pushing `MAX(version)` and `observed_prior_days` aggregation into SQL, throttling external cron runs to `6h`, pruning redundant same-day forecast snapshots — and then migrating production off Render + Neon to a **dedicated 31 GB RAM Linux workstation** with local Docker PostgreSQL 16 (zero egress limit).
 
 ---
 
-## 8. Verified Live Production Snapshot (As of `2026-12-25 19:21 IST`)
+## 8. Verified Live Production Snapshot (As of `2026-12-28 16:34 IST`)
 
-- **Live Deployment:** `https://proactive-cyber-agent1.onrender.com` (commit `8e09c51`, Render free tier + Neon PostgreSQL)
-- **Live Graph & Forecasts:** `2,500` nodes · `4,825` edges · `100` clusters (`76` pre-CVE) · `500` forecasts (`14` `surge`, `117` `elevated`, `219` `stable`, `150` `declining`) · `8` uncertain surges
-- **Top Live Surges:** `vendor:Quantum` (`78%`, `Unc 5%`), `cwe:CWE-129` (`68%`), `cwe:CWE-404` (`67%`), `cwe:CWE-680` (`66%`), `cwe:CWE-369` (`66%`)
-- **Top Live AI Briefs:** `Malware Activity: Coruna` (`72%` conf, `1,675` tok) · `Malware Activity: XMRig` (`85%` conf, `1,829` tok) · `3,504` brief tokens counted today
-- **Live Run Duration:** `101.472s` on Render free tier + Neon (bounded by full 90-day recompute & remote chunked writes)
-- **Automated Tests:** **`33 passed`**, `0 failed` (`node --check ui/static/app.js` also passed cleanly)
+- **Live Hosting:** Dedicated **Linux workstation** (`31 GB RAM`, Docker PostgreSQL 16, `cyber-agents` + `cyber-tunnel` `systemd` services, Cloudflare Tunnel HTTP/2, `auth_required: true`, `scheduler_running: true`) — migrated from Render + Neon
+- **Underlying Corpus:** `21,652` intelligence records · `57,068` raw snapshots *(all 6 collectors succeeding cleanly on localhost scheduler)*
+- **Live Graph & Forecasts:** `2,500` nodes · `4,477` edges · `100` clusters (`76` pre-CVE) · `500` forecasts (`18` `surge`, `93` `elevated`, `216` `stable`, `173` `declining`) · `4` uncertain surges
+- **Top Live Surges:** `vendor:Quantum` (`78%`), `cwe:CWE-80` (`70%`), `cwe:CWE-321` (`70%`)
+- **Top Live Clusters:** `Actor Campaign: Emperador` (`33` recs, Pre-CVE) · `Malware Activity: XMRig` (`31` recs, Pre-CVE) · `Product Signal Cluster: oracle:graalvm` (`30` recs)
+- **Agentic Activity:** `45` AI briefs (latest: `Storm-0940`, `Mimikatz`; `7,873` brief tokens today) · `26` pending alias candidates (e.g., `plex miner → xmrig`) · `1` structured escalation logged
+- **Automated Tests:** **`33 passed`**, `0 failed` (`node --check ui/static/app.js` passed cleanly; unauthenticated `POST /api/v1/activity/run` verified returning `401`)
 
 ---
 

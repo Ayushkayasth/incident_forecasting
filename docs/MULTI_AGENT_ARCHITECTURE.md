@@ -1,7 +1,7 @@
 # Multi-Agent Architecture — Proactive Cybersecurity Framework
 
 > **Purpose:** A single, easy-to-understand blueprint of the full **8-agent framework** — how all agents fit together, what data moves between them, where humans stay in control, and how the whole system runs in production.  
-> **Current Status:** **Agents 1 & 2 online** in production (`https://proactive-cyber-agent1.onrender.com/dashboard`) · **Agents 3–8 planned** (already registered in `ui/registry.py`).
+> **Current Status (`2026-12-28`):** **Agents 1 & 2 online** on a dedicated **Linux workstation server** (`31 GB RAM`, Docker PostgreSQL 16, Cloudflare Tunnel HTTP/2) · **Agents 3–8 planned** (registered in `ui/registry.py`).
 
 ---
 
@@ -90,17 +90,17 @@ Unlike a one-way pipeline, **Agent 2 talks back to Agent 1** whenever it sees a 
 
 ```mermaid
 sequenceDiagram
-    participant Cron as Scheduler / Cron
+    participant Sched as Built-in APScheduler
     participant A1 as Agent 1 (Collector + Investigator)
-    participant DB as Neon PostgreSQL
+    participant DB as Local PostgreSQL 16
     participant A2 as Agent 2 (Graph + Forecaster)
     participant LLM as OpenRouter LLM (Qwen 9B)
     participant Human as Human Supervisor
 
-    Cron->>A1: Trigger collection tick
+    Sched->>A1: Trigger periodic collectors (15-360m)
     A1->>DB: Store raw snapshots, versions, entities
-    Cron->>A2: Trigger correlation and forecast
-    A2->>DB: Read strict look-ahead-free history
+    Sched->>A2: Trigger correlation and forecast (60m)
+    A2->>DB: Read current state (or version history for backtests)
     A2->>A2: Build graph, clusters, forecasts
     A2->>DB: Save graph, clusters, forecasts
 
@@ -122,38 +122,43 @@ sequenceDiagram
 
 ---
 
-## 4. Shared Deployment & Runtime Architecture
+## 4. Production Deployment & Runtime Architecture (Linux Workstation Server)
 
-Rather than running 8 expensive servers, **all agents live inside one modular Python/FastAPI service** with one shared PostgreSQL database and one unified dashboard.
+Instead of running 8 expensive servers or hitting free-tier cloud limits (Render `512 MB` RAM / Neon `512 MB` DB & `5 GB/mo` egress), **all agents live inside one modular Python/FastAPI service on a dedicated Linux workstation** (`31 GB RAM`, unlimited local PostgreSQL, zero egress cost).
+
+Your **laptop** is used strictly for coding & testing — **GitHub** is the single source of truth — and the **Linux workstation** acts purely as the 24/7 server.
 
 ```mermaid
 flowchart LR
-    CRON1["cron-job.org / GitHub Actions (every 30m)"] -->|"POST /api/v1/intelligence/cron/tick"| API
-    KEEP["Keep-Alive Probe (every 10m)"] -->|"GET /healthz"| API
-    USER["Analyst / Supervisor Browser"] -->|"HTTPS /dashboard"| API
+    DEV["Developer Laptop (Code + Tests)"] -->|"git push origin main"| GH["GitHub Repository"]
+    GH -->|"git pull + restart"| APP
+    USER["Analyst / Professor Browser"] -->|"HTTPS /dashboard"| CF["Cloudflare Tunnel (cyber-tunnel.service, HTTP/2)"]
+    CF -->|"http://127.0.0.1:8001"| APP
 
-    subgraph RENDER["Render Free Web Service (FastAPI)"]
-        API["FastAPI Routers"]
-        UI["Command Center UI (ui/registry.py)"]
-        MOD1["agents/intelligence_agent"]
-        MOD2["agents/activity_forecasting_agent"]
-        MOD3["agents/future_agents (3-8)"]
-        SHARED["shared/schemas + auth + time_utils"]
+    subgraph WS["Dedicated Linux Workstation (31 GB RAM, Sleep Disabled)"]
+        subgraph APP["cyber-agents.service (FastAPI + APScheduler)"]
+            UI["Command Center UI (ui/registry.py)"]
+            MOD1["agents/intelligence_agent (Agent 1)"]
+            MOD2["agents/activity_forecasting_agent (Agent 2)"]
+            MOD3["agents/future_agents (3-8)"]
+            SHARED["shared/schemas + auth + time_utils"]
+        end
+        PG[("cyber-postgres (Docker PG 16, 127.0.0.1:5432 ONLY)")]
     end
 
-    API --> MOD1
-    API --> MOD2
-    API -.-> MOD3
     MOD1 --> SHARED
     MOD2 --> SHARED
-    API --> UI
-
-    MOD1 -->|"Read/Write"| NEON[("Neon Lakebase PostgreSQL")]
-    MOD2 -->|"Read/Write"| NEON
+    MOD3 -.-> SHARED
+    APP --> UI
+    MOD1 -->|"Localhost Read/Write"| PG
+    MOD2 -->|"Localhost Read/Write"| PG
     MOD1 -->|"Tool-use LLM"| OR["OpenRouter API (qwen/qwen3.5-9b)"]
     MOD2 -->|"Campaign brief LLM"| OR
     MOD1 --> FEEDS["KEV, NVD, EPSS, OTX, RSS, Dynamic OSINT"]
 ```
+
+> **Note:** PostgreSQL (`127.0.0.1:5432`) is **never** exposed to the internet. Only `127.0.0.1:8001` is routed through Cloudflare Tunnel (`--protocol http2`, since the campus firewall blocks UDP/QUIC and Tailscale). Mutating `POST` routes are locked behind `INTELLIGENCE_API_AUTH_TOKEN` (`401` without token).  
+> **Legacy Backup:** The previous Render + Neon free-tier deployment (`render.yaml`, `cron-job.org`) is paused and retained only as a cold backup.
 
 ---
 
@@ -164,13 +169,13 @@ flowchart LR
    - `shared/time_utils.py` enforces **UTC in the database** and **IST (`UTC+05:30`) in API/UI/CSV outputs**.
    - `shared/auth.py` protects all mutating `POST` routes with `Bearer` / `X-API-Key` authentication when configured.
 2. **Look-ahead-free by design:**
-   - Every record keeps immutable `raw_snapshots` and append-only `record_versions` so forecasting and backtesting agents can always replay *"what was actually known at time T?"* without peeking at future answers.
+   - Every record keeps immutable `raw_snapshots` and append-only `record_versions` so backtesting agents can always replay *"what was actually known at time T?"* without peeking at future answers.
 3. **Human-in-the-loop safety gates:**
    - Unverified OSINT escalations wait in Agent 1's **Supervisor Inbox**.
    - LLM-proposed entity aliases wait in Agent 2's **Entity Alias Review Inbox**.
    - Future response playbooks (Agent 6) will pass through **Agent 7** + human sign-off before execution.
 4. **Shared LLM cost protection:**
-   - Both Agent 1 auto-investigations and Agent 2 campaign briefs count against one unified daily token cap (`INTELLIGENCE_AUTO_INVESTIGATE_MAX_TOKENS_PER_DAY`, default `40,000`), keeping OpenRouter cost negligible.
+   - Both Agent 1 auto-investigations and Agent 2 campaign briefs count against one unified daily token cap (`INTELLIGENCE_AUTO_INVESTIGATE_MAX_TOKENS_PER_DAY`, default `40,000`), keeping OpenRouter cost negligible (`< $0.01/day`).
 5. **Plug-and-play agent registry (`ui/registry.py`):**
    - Every agent (1–8) is declared in one central registry with its `layer`, `status`, `endpoint_prefix`, `health_url`, `feeds_into`, and `capabilities`. As Agents 3–8 are built, flipping their status to `online` automatically lights them up in the Command Center UI.
 6. **Repository layout:**
@@ -181,8 +186,9 @@ flowchart LR
    ├── agents/
    │   ├── intelligence_agent/           # Agent 1 (online)
    │   └── activity_forecasting_agent/   # Agent 2 (online)
-   ├── docs/                             # Research & architecture documentation
-   └── render.yaml                       # Single-service cloud deployment spec
+   ├── docs/                             # Research, architecture & migration documentation
+   ├── docker-compose.yml                # Private local PostgreSQL 16 (127.0.0.1:5432)
+   └── render.yaml                       # Legacy cloud deployment spec (paused backup)
    ```
 
 ---
@@ -191,4 +197,5 @@ flowchart LR
 
 - **Agent 1 Deep Dive:** [AGENT1_RESEARCH_DOCUMENTATION.md](./AGENT1_RESEARCH_DOCUMENTATION.md)
 - **Agent 2 Deep Dive:** [AGENT2_RESEARCH_DOCUMENTATION.md](./AGENT2_RESEARCH_DOCUMENTATION.md)
-- **Setup & Usage Guide:** [../agents/intelligence_agent/README.md](../agents/intelligence_agent/README.md)
+- **Linux Workstation Server Guide:** [WORKSTATION_MIGRATION_GUIDE.md](./WORKSTATION_MIGRATION_GUIDE.md)
+- **Setup, API Keys & CLI Guide:** [../agents/intelligence_agent/README.md](../agents/intelligence_agent/README.md)

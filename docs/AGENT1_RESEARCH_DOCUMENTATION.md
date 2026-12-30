@@ -1,8 +1,10 @@
 # Agent 1: Proactive Threat Intelligence Collection & Investigation Agent — Research Documentation
 
 > **Project Context:** Part 1 of an 8-Agent Proactive Cyber Threat Intelligence & Incident Forecasting Framework  
-> **Status:** Production-Deployed & Verified (`27/27` automated tests passing · `8,657` live records in Neon PostgreSQL)  
+> **Status:** Production-Deployed & Verified (`33/33` automated tests passing · **`21,652` live records** · migrated from Neon/Render to a dedicated **Linux workstation** on `2026-12-28`)  
 > **Primary Output:** Clean, provenance-tracked, time-versioned threat intelligence feeding **Agent 2 (Threat Correlation & Knowledge Graph)** and **Agent 3 (Threat & Exploitation Forecasting)**
+
+> **Hosting Update (`2026-12-28`):** Agent 1 (along with Agent 2) originally launched on Render Free Tier + Neon Free PostgreSQL (`8,657` records on `2026-12-15`, documented below as the initial cloud deployment milestone). After growing past `21k` records and hitting Neon's `5 GB/month` egress warning, **production migrated to a dedicated Linux workstation (`31 GB RAM`, local Docker PostgreSQL 16, built-in APScheduler, `systemd`, Cloudflare Tunnel HTTP/2)**. See [WORKSTATION_MIGRATION_GUIDE.md](./WORKSTATION_MIGRATION_GUIDE.md). Render + Neon are paused as a cold backup.
 
 ---
 
@@ -174,8 +176,15 @@ These real-world engineering challenges and solutions directly strengthen the sy
 
 ---
 
-## 6. Verified Live System Metrics (As of `2026-12-15 11:36 IST`)
+## 6. Verified Live System Metrics
 
+### Latest Linux Workstation Production Snapshot (`2026-12-28 16:34 IST`)
+- **Total Normalized Intelligence Records:** **`21,652`** (`nist_nvd`: **17,687** · `cisa_kev`: **1,869** · `first_epss`: **1,238** · `alienvault_otx`: **383** · `rss_osint`: **309** · `dynamic_osint`: **166**)
+- **Verification Breakdown:** `confirmed_exploited`: **1,869** · `corroborated`: **1,671** · `unverified`: **18,112**
+- **Immutable Audit Trail:** **`57,068`** `raw_snapshots` · active built-in APScheduler (`scheduler_running: true`) · `auth_required: true` (`401` on unauthenticated `POST`)
+- **Automated Test Suite:** **`33 passed`**, `0 failed` (covering Agent 1 + Agent 2)
+
+### Initial Cloud Baseline Snapshot (`2026-12-15 11:36 IST`, Render + Neon)
 - **Total Normalized Intelligence Records:** **`8,657`**
   - `nist_nvd`: **5,082** · `cisa_kev`: **1,826** · `first_epss`: **1,185** · `alienvault_otx`: **330** · `rss_osint`: **134** · `dynamic_osint`: **100**
 - **Verification Breakdown:** `confirmed_exploited`: **1,826** · `corroborated`: **1,402** · `unverified`: **5,429**
@@ -185,9 +194,9 @@ These real-world engineering challenges and solutions directly strengthen the sy
 
 ---
 
-## 7. Handoff to Agent 2 (Next Research Phase)
+## 7. Handoff to Agent 2 (Now Implemented)
 
-Agent 1 intentionally stops at **verified, normalized, versioned perception** (`layer="perception"` in `ui/registry.py`). It exposes clean contracts ready for **Agent 2 (`correlation_agent`: Threat Correlation & Knowledge Graph)**:
+Agent 1 intentionally stops at **verified, normalized, versioned perception** (`layer="perception"` in `ui/registry.py`), and now actively feeds **Agent 2 (`activity_forecasting_agent`)** — see [AGENT2_RESEARCH_DOCUMENTATION.md](./AGENT2_RESEARCH_DOCUMENTATION.md):
 - `GET /api/v1/intelligence/records` & `/export.csv` — time-ordered normalized feeds
 - `GET /api/v1/intelligence/cves/{cve_id}` — cross-source CVE correlation baseline
 - `GET /api/v1/intelligence/records/{record_id}/history` — look-ahead-free version snapshots
